@@ -18,6 +18,7 @@ dependencies = [
     "openai>=3.13.0",
     "anthropic>=1.5.0",
     "httpx2>=2.12.0",
+    "yfinance>=1.7.0",
 ]
 
 [tool.nonebot]
