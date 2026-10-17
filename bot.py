@@ -63,6 +63,9 @@ nonebot.init()
 driver = nonebot.get_driver()
 driver.register_adapter(ONEBOT_V11Adapter)
 
+# load_from_toml 按 set 无序遍历插件，withdraw 先于 alconna 加载时其
+# require 会间歇性失败，先显式加载 alconna 保证顺序确定
+nonebot.load_plugin("nonebot_plugin_alconna")
 nonebot.load_from_toml("pyproject.toml")
 
 
