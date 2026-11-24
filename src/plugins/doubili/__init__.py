@@ -381,7 +381,9 @@ async def handle_douyin_message(
                 result.duration_ms // 1000, config.MAX_VIDEO_DURATION
             )
 
-        await douyin_matcher.send(f"{result.title}")
+        # 无标题作品(desc 为空)不发送空标题消息，否则 QQ 端会显示「该消息类型暂不支持查看」
+        if title := (result.title or "").strip():
+            await douyin_matcher.send(title)
 
         if result.pic_urls:
             await _send_douyin_images(bot, event, result.pic_urls)
