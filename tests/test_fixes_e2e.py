@@ -1,244 +1,32 @@
-"""本次 4 个 bug 修复 + help 命令的集中端到端集成验证。
+"""word_pulse 严格结构化输出与 help 命令的端到端集成验证。
 
 覆盖场景:
-1. **bug#1**:`炼化这个功能怎么用`(无空格粘连)不应触发任何炼化命令 — force_whitespace=True
-2. **bug#1 对照**:`炼化 <不存在标签>`(有空格)正常进入 handler 并回「未找到标签」
-3. **bug#2**:集合订阅炼化时,所有成员的发言都被采到 prompt 里(per-member 配额)
-4. **strict output**:word_pulse 把 Pydantic 业务模型作为 JSON Schema 发送
-5. **help**:`词频 帮助` 与 `词频 help` 都能触发并返回完整帮助文案
+1. **strict output**:word_pulse 把 Pydantic 业务模型作为 JSON Schema 发送
+2. **help**:`词频 帮助` 与 `词频 help` 都能触发并返回完整帮助文案
 
 复用 conftest.py 的 `App` fixture 与 autouse 的 `reset_*` 表清理 fixture。
-事件、API 预期和响应工厂复用 tests.refine_helpers。
-
-不修改任何源代码、不修改其他测试。
+事件和 API 预期复用 tests.group_event_helpers。
 """
 
 from __future__ import annotations
 
 import json as json_lib
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import httpx2
-from tests.ai_mock_transport import AI_HTTP_TARGET, AIHttpMock
 import pytest
-from nonebot.adapters.onebot.v11 import (
-    Bot,
-    Message,
-)
+from nonebot.adapters.onebot.v11 import Bot
 from nonebug import App
 
-from tests.refine_helpers import (
+from tests.ai_mock_transport import AI_HTTP_TARGET, AIHttpMock
+from tests.group_event_helpers import (
     expect_bot_not_muted as _expect_bot_not_muted,
-    fake_ai_response as _fake_ai_response,
-    fake_dt as _fake_dt,
     make_group_event as _make_group_event,
 )
 
 
-def _configure_refine_plugin_for_e2e(rp) -> None:
-    """把 refine 的 config 全设成可用值。
-
-    对齐 test_refine_integration.py 的 `_reset_refine_config` autouse fixture,
-    但本文件不依赖那个 fixture(独立于 test_refine_integration.py 运行)。
-    """
-    rp.config.refine_plugin_enabled = True
-    rp.config.refine_group_mode = "all"
-    rp.config.refine_group_whitelist = []
-    rp.config.refine_group_blacklist = []
-    rp.config.refine_ai_timeout_seconds = 30.0
-    rp.config.refine_ai_temperature = 0.3
-    rp.config.refine_result_fresh_seconds = 86400
-    rp.config.refine_query_cooldown_seconds = 60
-    rp.config.refine_lookback_hours = 24
-    rp.config.refine_max_messages_per_target = 200
-    rp.config.refine_max_prompt_chars = 12000
-    rp.config.refine_min_messages_to_refine = 2
-
-
 # ═══════════════════════════════════════════════════════════════
-# 场景 1: bug#1 — `炼化这个功能怎么用` 不触发炼化命令
-# ═══════════════════════════════════════════════════════════════
-
-
-@pytest.mark.asyncio
-async def test_bug1_lazy_ignores_glued_text(app: App) -> None:
-    """bug#1: `炼化这个功能怎么用`(无空格粘连)不应触发炼化命令。
-
-    复现路径:历史 bug 下 COMMAND_START 含空字符串,会把 `炼化这个功能怎么用`
-    错解析为 `炼化` 命令 + arg="这个功能怎么用",再回「未找到标签」。
-
-    修复:commands.py 给所有 on_command 加 force_whitespace=True。
-    本用例验证 rule 层就拦下,handler 完全不进入(无任何回包)。
-    """
-    import src.plugins.refine as rp  # noqa: PLC0415
-    from src.plugins.refine import commands  # noqa: PLC0415
-
-    _configure_refine_plugin_for_e2e(rp)
-
-    event = _make_group_event("炼化这个功能怎么用", message_id=1)
-    async with app.test_matcher(commands.refine_lazy) as ctx:
-        bot = ctx.create_bot(base=Bot, self_id="987654321")
-        ctx.receive_event(bot, event)
-        # should_not_pass_rule = rule 拦下,不进入 handler,不调 mute API,不回包
-        ctx.should_not_pass_rule()
-
-
-# ═══════════════════════════════════════════════════════════════
-# 场景 2: bug#1 对照 — 有空格正常触发
-# ═══════════════════════════════════════════════════════════════
-
-
-@pytest.mark.asyncio
-async def test_bug1_lazy_works_with_space(app: App) -> None:
-    """bug#1 对照: `炼化 <不存在标签>`(有空格)正常进入 handler。
-
-    虽然订阅不存在,但 handler 会回复「未找到标签为「...」的订阅」,
-    证明命令字 + 空格 + 参数的路径正常走通,force_whitespace 没误伤。
-    """
-    import src.plugins.refine as rp  # noqa: PLC0415
-    from src.plugins.refine import commands  # noqa: PLC0415
-
-    _configure_refine_plugin_for_e2e(rp)
-
-    event = _make_group_event("炼化 不存在的标签", message_id=2)
-    async with app.test_matcher(commands.refine_lazy) as ctx:
-        bot = ctx.create_bot(base=Bot, self_id="987654321")
-        _expect_bot_not_muted(ctx)
-        ctx.receive_event(bot, event)
-        ctx.should_pass_rule()
-        ctx.should_call_send(
-            event,
-            "未找到标签为「不存在的标签」的订阅",
-            result={"message_id": 100},
-        )
-
-
-# ═══════════════════════════════════════════════════════════════
-# 场景 3: bug#2 — 集合炼化采到所有成员发言
-# ═══════════════════════════════════════════════════════════════
-
-
-@pytest.mark.asyncio
-async def test_bug2_collection_refine_covers_all_members(app: App) -> None:
-    """bug#2: 集合炼化时所有成员的发言都被采到 prompt。
-
-    场景:集合 3 成员各发 5 条,共 15 条,走「订阅 → 炼化」完整命令链路。
-    通过共享 SDK 传输 mock 捕获 AI 请求体,反查 user prompt
-    包含三个成员各自的发言。
-
-    说明:15 条远小于 max_messages=200,即便旧实现(per-member 配额前的共享
-    预算)也能采全 — 这是 oracle 指出的"现有测试测不出 bug"的原因。本用例
-    专注于端到端验证修复后行为正常,而非回归(回归测试在 test_refine_
-    integration.py 的 test_collect_distributes_quota_per_member_not_shared)。
-    """
-    import src.plugins.refine as rp  # noqa: PLC0415
-    from src import plugins as global_plugins  # noqa: PLC0415
-    from src.plugins.message_archive.db import archive_message_event  # noqa: PLC0415
-    from src.plugins.refine import commands  # noqa: PLC0415
-    from src.plugins.un_nickname.db import add_collection_members  # noqa: PLC0415
-
-    _configure_refine_plugin_for_e2e(rp)
-
-    fixed_now = 1_800_000_000
-
-    # 1. 建集合 3 成员
-    await add_collection_members("200001", "bug2集合", ["111", "222", "333"])
-
-    # 2. 灌消息:每人 5 条(用 user 区分,nickname 用「成员<uid>」便于断言)
-    # 时间必须都 < fixed_now(lookback 窗口 = [now-24h, now]),否则被过滤
-    mid_base = 100
-    for uid in (111, 222, 333):
-        for i in range(5):
-            # 每成员 5 条,顺序错开 50s,整体落在 fixed_now 前 100~10000s
-            ts = fixed_now - 10000 + (uid % 100) * 200 + i * 50
-            await archive_message_event(
-                _make_group_event(
-                    f"成员{uid}发言{i}",
-                    user_id=uid,
-                    group_id=200001,
-                    message_id=mid_base,
-                    event_time=ts,
-                    nickname=f"成员{uid}",
-                )
-            )
-            mid_base += 1
-
-    # 3. 订阅命令 — collection:bug2集合
-    subscribe_event = _make_group_event(
-        "炼化订阅 bug2test collection:bug2集合", message_id=200
-    )
-    async with app.test_matcher(commands.refine_subscribe) as ctx:
-        bot = ctx.create_bot(base=Bot, self_id="987654321")
-        _expect_bot_not_muted(ctx)
-        ctx.receive_event(bot, subscribe_event)
-        ctx.should_pass_rule()
-        ctx.should_call_send(
-            subscribe_event,
-            (
-                "✅ 已订阅 [bug2test] (集合=bug2集合)\n"
-                "发送 `炼化 bug2test` 查看结果（首次查询会触发提炼）"
-            ),
-            result={"message_id": 201},
-        )
-
-    # 4. 炼化命令 — 在 SDK 传输层捕获 prompt
-    captured_prompt: list[str] = []
-
-    def capture_handler(request):
-        body = json_lib.loads(request.content)
-        if "messages" in body:
-            captured_prompt.append(body["messages"][1]["content"])
-        return _fake_ai_response("三人综合总结")
-
-    lazy_event = _make_group_event(
-        "炼化 bug2test", message_id=201, event_time=fixed_now
-    )
-    # mute cache 在第一个 matcher 后可能被填充,手动清掉保证第二个 matcher
-    # 的 expect_bot_not_muted 被正确消费
-    global_plugins._mute_cache.clear()
-
-    fake_dt = _fake_dt()
-    with (
-        patch(AI_HTTP_TARGET, new=AIHttpMock(capture_handler)),
-        patch.object(commands, "datetime") as mock_dt,
-        patch("time.time", return_value=float(fixed_now)),
-    ):
-        mock_dt.fromtimestamp.return_value = fake_dt
-        async with app.test_matcher(commands.refine_lazy) as ctx:
-            bot = ctx.create_bot(base=Bot, self_id="987654321")
-            _expect_bot_not_muted(ctx)
-            ctx.receive_event(bot, lazy_event)
-            ctx.should_pass_rule()
-            ctx.should_call_send(
-                lazy_event,
-                "⏳ 正在为 [bug2test] 提炼，请稍候...",
-                result={"message_id": 202},
-            )
-            ctx.should_call_send(
-                lazy_event,
-                (
-                    "🧪 炼化结果：[bug2test]\n"
-                    "目标：集合=bug2集合\n"
-                    "集合成员：3 人\n"
-                    "采样窗口：T ~ T\n"
-                    "采样消息：15 条\n"
-                    "模型：gpt-test\n"
-                    "\n"
-                    "三人综合总结"
-                ),
-                result={"message_id": 203},
-            )
-
-    # 关键断言:prompt 里包含所有 3 个成员的发言
-    assert len(captured_prompt) == 1, f"AI 应只被调用一次,实际 {len(captured_prompt)}"
-    prompt_text = captured_prompt[0]
-    assert "成员111" in prompt_text, f"成员111 缺失: {prompt_text}"
-    assert "成员222" in prompt_text, f"成员222 缺失: {prompt_text}"
-    assert "成员333" in prompt_text, f"成员333 缺失: {prompt_text}"
-
-
-# ═══════════════════════════════════════════════════════════════
-# 场景 4: word_pulse 使用严格 JSON Schema
+# 场景 1: word_pulse 使用严格 JSON Schema
 @pytest.mark.asyncio
 async def test_word_pulse_uses_strict_json_schema(app: App) -> None:
     """字符集扩展必须把 Pydantic 契约交给 SDK，而不是只请求 JSON 对象。"""

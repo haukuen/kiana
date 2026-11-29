@@ -120,7 +120,7 @@ class Config(BaseModel):
     )
     ai_plugin_models: dict[str, str] = Field(
         default={},
-        description='按插件分配模型，如 {"refine": "anthropic/claude-opus-5"}',
+        description='按插件分配模型，如 {"word_pulse": "anthropic/claude-opus-5"}',
     )
 
     @model_validator(mode="after")

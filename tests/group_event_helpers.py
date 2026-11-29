@@ -1,8 +1,7 @@
-"""炼化相关测试共用的事件、API 预期和响应工厂。"""
+"""群聊测试共用的事件与 API 预期辅助函数。"""
 
 from datetime import datetime
 
-import httpx2
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message
 from nonebot.adapters.onebot.v11.event import Sender
 
@@ -45,20 +44,3 @@ def expect_bot_not_muted(
         {"group_id": group_id, "user_id": self_id, "no_cache": True},
         result={"shut_up_timestamp": 0},
     )
-
-
-def fake_ai_response(content: str = "AI 生成的总结") -> httpx2.Response:
-    return httpx2.Response(
-        200,
-        json={
-            "choices": [
-                {"message": {"role": "assistant", "content": content}},
-            ],
-        },
-        request=httpx2.Request("POST", "https://example.com/v1/chat/completions"),
-    )
-
-
-def fake_dt():
-    """返回 strftime 始终输出 T 的假时间对象。"""
-    return type("FakeDT", (), {"strftime": lambda self, fmt: "T"})()

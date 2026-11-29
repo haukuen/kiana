@@ -13,9 +13,10 @@ from unittest.mock import patch
 
 import httpx2
 import pytest
+
 from tests.ai_mock_transport import (
-    AIHttpMock,
     AI_HTTP_TARGET,
+    AIHttpMock,
     chat_ok,
     mock_ai_http,
     status_error,
@@ -86,7 +87,7 @@ def test_resolve_reports_missing_providers() -> None:
     ai_config.ai_default_model = ""
     ai_config.ai_plugin_models = {}
 
-    assert resolve("refine").missing == ("ai_providers 未配置",)
+    assert resolve("word_pulse").missing == ("ai_providers 未配置",)
 
 
 def test_resolve_prefers_plugin_model_then_explicit_then_default() -> None:
@@ -95,11 +96,11 @@ def test_resolve_prefers_plugin_model_then_explicit_then_default() -> None:
     _install(
         _provider(models=["m1", "m2"]),
         default_model="fake/m1",
-        plugin_models={"refine": "fake/m2"},
+        plugin_models={"word_pulse": "fake/m2"},
     )
 
-    assert resolve("refine").model == "m2"
-    assert resolve("refine", "fake/m1").model == "m1"
+    assert resolve("word_pulse").model == "m2"
+    assert resolve("word_pulse", "fake/m1").model == "m1"
     assert resolve("gold").model == "m1"
 
 
@@ -1096,9 +1097,8 @@ async def test_auto_probe_failure_is_shared_and_retryable() -> None:
     assert all(isinstance(result, AIServiceError) for result in results)
     assert attempts == 3, "三种候选协议各试一次，两个等待者共享同一轮失败"
 
-    with mock_ai_http(handler) as http:
-        with pytest.raises(AIServiceError):
-            await _call()
+    with mock_ai_http(handler) as http, pytest.raises(AIServiceError):
+        await _call()
     assert len(http.requests) == 3, "失败不缓存：下一次调用重新探测"
 
 
@@ -1159,8 +1159,7 @@ async def test_auto_reset_cancels_inflight_probe_without_writeback() -> None:
     import asyncio
     from unittest.mock import patch
 
-    from src.plugins.ai_provider import auto_cached_protocol, reset_auto_cache
-    from src.plugins.ai_provider import service
+    from src.plugins.ai_provider import auto_cached_protocol, reset_auto_cache, service
     from src.plugins.ai_provider.config import ProviderConfig
 
     _install(_provider(protocol="auto"))
@@ -1315,8 +1314,7 @@ async def test_auto_without_any_endpoint_raises_config_error() -> None:
 
 
 def test_reset_auto_cache_clears_probe_result() -> None:
-    from src.plugins.ai_provider import auto_cached_protocol, reset_auto_cache
-    from src.plugins.ai_provider import service
+    from src.plugins.ai_provider import auto_cached_protocol, reset_auto_cache, service
     from src.plugins.ai_provider.config import ProviderConfig
 
     provider = ProviderConfig(**_provider(protocol="auto"))

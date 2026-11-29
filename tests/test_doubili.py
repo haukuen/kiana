@@ -7,7 +7,7 @@ import pytest
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
 from nonebug import App
 
-from tests.refine_helpers import expect_bot_not_muted, make_group_event
+from tests.group_event_helpers import expect_bot_not_muted, make_group_event
 
 DOUYIN_LINK = "https://www.douyin.com/video/7400000000000000000"
 PIC_URL = "https://example.com/1.jpg"

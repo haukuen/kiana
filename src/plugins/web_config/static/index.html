@@ -766,16 +766,16 @@
     const USE_MOCK = false;
     const MOCK_SCHEMA = [
       {
-        plugin_name: "refine",
-        display_name: "refine",
-        description: "炼化:订阅群聊发言人/集合,懒触发实时提炼 AI 总结",
+        plugin_name: "a_share_sentiment",
+        display_name: "a_share_sentiment",
+        description: "基于群聊归档分析当日 A 股情绪指数",
         fields: [
-          { key: "refine_plugin_enabled", label: "是否启用炼化插件", type: "bool", default: false, secret: false },
-          { key: "refine_group_mode", label: "群组控制模式", type: "enum", options: ["all", "whitelist", "blacklist"], default: "all" },
-          { key: "refine_ai_api_key", label: "OpenAI 兼容接口的 API Key", type: "string", secret: true, default: "" },
-          { key: "refine_lookback_hours", label: "回看小时数", type: "int", min: 1, max: 168, default: 24 },
-          { key: "refine_temperature", label: "温度", type: "float", min: 0, max: 2, default: 0.3 },
-          { key: "refine_group_whitelist", label: "白名单群", type: "list_string", default: [] },
+          { key: "a_share_sentiment_plugin_enabled", label: "是否启用 A 股情绪指数插件", type: "bool", default: false, secret: false },
+          { key: "a_share_sentiment_group_mode", label: "群组控制模式", type: "enum", options: ["all", "whitelist", "blacklist"], default: "all" },
+          { key: "gotify_client_token", label: "Gotify Client Token", type: "string", secret: true, default: "" },
+          { key: "a_share_sentiment_history_days", label: "历史对比天数", type: "int", min: 1, max: 30, default: 5 },
+          { key: "a_share_sentiment_temperature", label: "温度", type: "float", min: 0, max: 2, default: 0.2 },
+          { key: "a_share_sentiment_group_whitelist", label: "白名单群", type: "list_string", default: [] },
           {
             key: "gotify_app_rules", label: "App 规则", type: "list_object", default: [], subfields: [
               { key: "app_id", label: "App ID", type: "string" },
@@ -788,12 +788,12 @@
       }
     ];
     const MOCK_CONFIG = {
-      refine_plugin_enabled: true,
-      refine_group_mode: "whitelist",
-      refine_ai_api_key: "sk-test-xxx",
-      refine_lookback_hours: 48,
-      refine_temperature: 0.5,
-      refine_group_whitelist: ["111", "222"],
+      a_share_sentiment_plugin_enabled: true,
+      a_share_sentiment_group_mode: "whitelist",
+      gotify_client_token: "sk-test-xxx",
+      a_share_sentiment_history_days: 5,
+      a_share_sentiment_temperature: 0.2,
+      a_share_sentiment_group_whitelist: ["111", "222"],
       gotify_app_rules: [
         { app_id: "abc", forward_users: ["u1"], forward_groups: ["g1"] }
       ],

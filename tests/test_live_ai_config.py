@@ -1,11 +1,10 @@
 """离线验证真实接口测试的配置来源，不发送网络请求。"""
 
-from nonebot import get_driver
 import pytest
+from nonebot import get_driver
 
 from tests.test_live_ai_integration import (
     live_ai_config,
-    refine_ai_config,
     sentiment_ai_config,
     word_pulse_ai_config,
 )
@@ -14,7 +13,6 @@ from tests.test_live_ai_integration import (
 @pytest.mark.parametrize(
     "caller, fixture, expected_model",
     [
-        ("refine", refine_ai_config, "refine-model"),
         ("word_pulse", word_pulse_ai_config, "word-model"),
         ("a_share_sentiment", sentiment_ai_config, "sentiment-model"),
     ],
@@ -31,13 +29,12 @@ def test_live_fixture_uses_configured_route_and_restores_state(
         "protocol": "anthropic_messages",
         "base_url": "https://configured.example/v1",
         "api_key": "configured-key",
-        "models": ["default-model", "refine-model", "word-model", "sentiment-model"],
+        "models": ["default-model", "word-model", "sentiment-model"],
         "max_tokens": 8192,
         "temperature_policy": "drop",
     }], raising=False)
     monkeypatch.setattr(driver_config, "ai_default_model", "configured/default-model", raising=False)
     monkeypatch.setattr(driver_config, "ai_plugin_models", {
-        "refine": "configured/refine-model",
         "word_pulse": "configured/word-model",
         "a_share_sentiment": "configured/sentiment-model",
     }, raising=False)
@@ -61,7 +58,7 @@ def test_live_fixture_uses_configured_route_and_restores_state(
 
 
 @pytest.mark.parametrize(
-    "fixture", [refine_ai_config, word_pulse_ai_config, sentiment_ai_config]
+    "fixture", [word_pulse_ai_config, sentiment_ai_config]
 )
 def test_live_fixture_skips_without_real_providers(monkeypatch, fixture):
     monkeypatch.setattr(get_driver().config, "ai_providers", [], raising=False)

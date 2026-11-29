@@ -10,7 +10,7 @@ from nonebot import require
 _ai = require("src.plugins.ai_provider")
 
 result = await _ai.complete(
-    caller="refine",                      # 命中 ai_plugin_models 里的模型
+    caller="word_pulse",                  # 命中 ai_plugin_models 里的模型
     system="你是一个总结助手",
     messages=[{"role": "user", "content": payload}],
 )
@@ -63,7 +63,7 @@ from .types import ChatRequest, ChatResult
 __plugin_meta__ = PluginMetadata(
     name="ai_provider",
     description="多供应商 LLM 前置插件：统一三种协议、端点与模型路由，自身不含功能",
-    usage="本插件没有用户命令；由 refine、a_share_sentiment 等插件声明依赖后使用",
+    usage="本插件没有用户命令；由 word_pulse、a_share_sentiment 等插件声明依赖后使用",
     config=Config,
 )
 

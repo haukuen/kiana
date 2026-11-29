@@ -9,7 +9,7 @@
 ```dotenv
 AI_PROVIDERS=[{"id":"relay","protocol":"openai_chat","base_url":"https://api.example.com/v1","api_key":"替换为实际密钥","models":["summary-model"],"max_tokens":4096,"temperature_policy":"auto"}]
 AI_DEFAULT_MODEL=relay/summary-model
-AI_PLUGIN_MODELS={"refine":"relay/summary-model"}
+AI_PLUGIN_MODELS={"word_pulse":"relay/summary-model"}
 ```
 
 模型选择优先级：调用时显式 `model` > `ai_plugin_models[caller]` > `ai_default_model`。模型串格式为 `provider_id/model_name`；`models` 留空表示不限制模型名。
