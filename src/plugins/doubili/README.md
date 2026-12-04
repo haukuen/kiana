@@ -4,13 +4,15 @@
 
 ## 功能特性
 
-- **B站解析**：支持 BV号、AV号、短链接（b23.tv）、分享卡片
-- **抖音解析**：支持抖音分享链接、短链接
-- **小红书解析**：支持笔记链接、短链接（xhslink）、分享卡片
+- **B站解析**：支持 BV号、AV号、短链接（b23.tv）
+- **抖音解析**：支持分享短链接、视频/图文作品链接
+- **小红书解析**：支持笔记链接、短链接（xhslink）
 - 自动识别链接，无需命令触发
-- 支持腾讯卡片消息解析
-- 小红书图片并发下载优化
 - 支持各平台独立的分群开关控制
+
+> **QQ 官方机器人的限制**：每条消息只能带一个媒体，也没有合并转发，所以多图的
+> 抖音图文、小红书笔记**只发第一张图**。QQ 官方不下发分享卡片（json 消息段），
+> 只能识别消息里的文字链接。
 
 ## 支持的链接格式
 
@@ -20,18 +22,16 @@
 - 短链接：`https://b23.tv/xxxxxx`
 - AV号：`av170001`
 - BV号：`BV1xxxxxxxxx`
-- 分享卡片消息
 
 ### 抖音
 
 - 分享链接：`https://v.douyin.com/xxxxxx`
-- 完整链接：`https://www.douyin.com/video/xxxxxx`
+- 完整链接：`https://www.douyin.com/video/xxxxxx`、`/note/xxxxxx`、`/slides/xxxxxx`
 
 ### 小红书
 
 - 笔记链接：`https://www.xiaohongshu.com/explore/xxxxx`
 - 短链接：`https://xhslink.com/xxxxx`
-- 分享卡片消息
 
 ## 使用示例
 
@@ -50,16 +50,23 @@ Bot: 视频标题
 Bot: [视频]
 ```
 
+### 抖音图文
+
+```
+用户: https://v.douyin.com/iRxxxxxx/
+Bot: 作品标题
+Bot: [第一张图片]
+```
+
+抖音图床只有 webp 且要带 Referer，插件会先下载、转成 JPEG 再上传。
+
 ### 小红书笔记
 
 ```
 用户: https://www.xiaohongshu.com/explore/xxxxx
-Bot: [合并转发消息]
-     ├── 标题
-     │   作者: xxx
-     ├── [图片1]
-     ├── [图片2]
-     └── ...
+Bot: 标题
+     作者: xxx
+Bot: [第一张图片 或 视频]
 ```
 
 ## 配置项
@@ -78,24 +85,24 @@ Bot: [合并转发消息]
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
 | `bilibili_group_mode` | str | "all" | 群组控制模式：all/whitelist/blacklist |
-| `bilibili_group_whitelist` | list | [] | 白名单群组 |
-| `bilibili_group_blacklist` | list | [] | 黑名单群组 |
+| `bilibili_group_whitelist` | list | [] | 白名单群组（填群 openid） |
+| `bilibili_group_blacklist` | list | [] | 黑名单群组（填群 openid） |
 
 ### 抖音分群配置
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
 | `douyin_group_mode` | str | "all" | 群组控制模式：all/whitelist/blacklist |
-| `douyin_group_whitelist` | list | [] | 白名单群组 |
-| `douyin_group_blacklist` | list | [] | 黑名单群组 |
+| `douyin_group_whitelist` | list | [] | 白名单群组（填群 openid） |
+| `douyin_group_blacklist` | list | [] | 黑名单群组（填群 openid） |
 
 ### 小红书分群配置
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
 | `xiaohongshu_group_mode` | str | "all" | 群组控制模式：all/whitelist/blacklist |
-| `xiaohongshu_group_whitelist` | list | [] | 白名单群组 |
-| `xiaohongshu_group_blacklist` | list | [] | 黑名单群组 |
+| `xiaohongshu_group_whitelist` | list | [] | 白名单群组（填群 openid） |
+| `xiaohongshu_group_blacklist` | list | [] | 黑名单群组（填群 openid） |
 
 ### 视频限制配置
 

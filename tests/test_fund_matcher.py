@@ -1,292 +1,313 @@
-"""测试 fund 插件的 matcher 行为"""
+"""测试 fund 插件的 matcher 行为与 Markdown 回复（QQ 官方适配器）。"""
 
-from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, Message
+from nonebot.adapters.qq import Bot as QQBot, MessageSegment
 from nonebug import App
 
-
-def create_fake_group_message_event(
-    message: str,
-    user_id: int = 123456,
-    group_id: int = 654321,
-    self_id: int = 987654321,
-) -> GroupMessageEvent:
-    """创建假的群消息事件用于测试"""
-    return GroupMessageEvent(
-        time=int(datetime.now().timestamp()),
-        self_id=self_id,
-        post_type="message",
-        sub_type="normal",
-        user_id=user_id,
-        message_type="group",
-        group_id=group_id,
-        message_id=1,
-        message=Message(message),
-        original_message=Message(message),
-        raw_message=message,
-        font=0,
-        sender={
-            "user_id": user_id,
-            "nickname": "测试用户",
-            "card": "",
-            "role": "member",
-        },  # type: ignore[arg-type]
-    )
+from tests import qq_event_helpers as qh
 
 
-def expect_bot_not_muted(ctx, group_id: int = 654321, self_id: int = 987654321) -> None:
-    """声明预期的禁言检查 API 调用"""
-    ctx.should_call_api(
-        "get_group_member_info",
-        {"group_id": group_id, "user_id": self_id, "no_cache": True},
-        result={"shut_up_timestamp": 0},
-    )
+def _bot(ctx):
+    return ctx.create_bot(base=QQBot, self_id=qh.BOT_APP_ID, bot_info=qh.bot_info())
 
 
-@pytest.mark.asyncio
-async def test_fund_query_matcher_regex_match(app: App):
-    """测试 fund_query matcher 的正则匹配"""
-    from nonebot.adapters.onebot.v11 import Bot as OneBotV11Bot
-
+@pytest.mark.parametrize(
+    "code",
+    ["002170", "510300", "000001.SZ", "600000.SH", "920029.BJ"],
+)
+async def test_fund_rule_matches_codes(app: App, code: str):
+    """场外基金、ETF、带交易所后缀的股票（沪/深/北）都能匹配"""
     from src.plugins.fund import fund_query
 
     async with app.test_api() as ctx:
-        bot = ctx.create_bot(base=OneBotV11Bot, self_id="987654321")
-        event = create_fake_group_message_event("002170")
+        result = await fund_query.rule(_bot(ctx), qh.make_group_event(code), {})
 
-        result = await fund_query.rule(bot, event, {})
-        assert result is True
+        assert result is True, f"{code} 应该匹配 fund_query 规则"
 
 
-@pytest.mark.asyncio
-async def test_fund_query_matcher_regex_not_match(app: App):
-    """测试不匹配正则的消息"""
+async def test_fund_rule_is_case_insensitive_for_suffix(app: App):
+    from src.plugins.fund import fund_query
+
+    async with app.test_api() as ctx:
+        assert await fund_query.rule(_bot(ctx), qh.make_group_event("000001.sz"), {}) is True
+
+
+async def test_fund_rule_matches_when_bot_is_mentioned(app: App):
+    """@机器人 再发代码：^ 锚定的正则只有匹配纯文本才能命中。"""
+    from src.plugins.fund import fund_query
+
+    async with app.test_api() as ctx:
+        event = qh.make_group_event(f"<@{qh.BOT_OPENID}> 002170", mentions=qh.at_bot())
+
+        assert await fund_query.rule(_bot(ctx), event, {}) is True
+
+
+async def test_fund_rule_rejects_other_text(app: App):
     from src.plugins.fund import fund_query
 
     async with app.test_matcher(fund_query) as ctx:
-        bot = ctx.create_bot(base=Bot, self_id="987654321")
-
-        event = create_fake_group_message_event("hello world")
-        ctx.receive_event(bot, event)
+        ctx.receive_event(_bot(ctx), qh.make_group_event("hello world"))
         ctx.should_not_pass_rule()
 
 
-@pytest.mark.asyncio
-async def test_fund_query_matcher_etf_code(app: App):
-    """测试 ETF 代码的正则匹配"""
-    from nonebot.adapters.onebot.v11 import Bot as OneBotV11Bot
+# ---------- Markdown 构建 ----------
+#
+# QQ 的 Markdown 会把段落内的单个换行渲染成换行，所以不再「每行之间空一行」（那会把消息
+# 高度翻倍），而是：小节标题加粗，条目用紧凑的列表，段落之间才空行。
 
+
+def test_build_fund_markdown_boldens_title_and_groups_rows_into_lists():
+    from src.plugins.fund import build_fund_markdown
+
+    text = (
+        "东吴移动互联混合C\n代码: 002170\n\n最近交易日收益:\n2024-01-03: +1.20%\n2024-01-02: -0.30%"
+    )
+
+    assert build_fund_markdown(text, None) == (
+        "**东吴移动互联混合C**\n\n"
+        "代码: 002170\n\n"
+        "**最近交易日收益:**\n\n"
+        "- 2024-01-03: +1.20%\n"
+        "- 2024-01-02: -0.30%"
+    )
+
+
+def test_build_fund_markdown_is_far_shorter_than_blank_line_per_row():
+    """刷屏问题的回归：渲染行数不能随内容行数翻倍。"""
+    from src.plugins.fund import build_fund_markdown
+
+    rows = "\n".join(f"2024-01-{d:02d}: +1.00%" for d in range(1, 11))
+    result = build_fund_markdown(f"基金A\n\n最近交易日收益:\n{rows}", None)
+
+    content_rows = 10 + 2  # 10 条收益 + 标题 + 小节标题
+    assert len(result.splitlines()) <= content_rows + 4  # 只多出段落之间的几个空行
+
+
+def test_build_fund_markdown_joins_info_and_holdings():
+    """持仓段作为第二个 section，与信息段之间用空行分隔；自带序号的行不再加圆点。"""
+    from src.plugins.fund import build_fund_markdown
+
+    result = build_fund_markdown(
+        "基金A\n代码: 000001",
+        "十大重仓股 (2024Q4)\n1. 贵州茅台(600519) 9.50%\n2. 腾讯控股(00700) 8.10%",
+    )
+
+    assert result == (
+        "**基金A**\n\n"
+        "代码: 000001\n\n"
+        "**十大重仓股 (2024Q4)**\n\n"
+        "1. 贵州茅台(600519) 9.50%\n"
+        "2. 腾讯控股(00700) 8.10%"
+    )
+
+
+def test_build_fund_markdown_single_item_has_no_bullet():
+    """只有一项时不加列表标记，单独一个圆点很突兀。"""
+    from src.plugins.fund import build_fund_markdown
+
+    assert build_fund_markdown("基金A\n代码: 1", None) == "**基金A**\n\n代码: 1"
+
+
+def test_build_fund_markdown_quote_overview_is_a_list():
+    """行情概览（最新价/涨跌幅/成交量…）是多行，排成列表。"""
+    from src.plugins.fund import build_fund_markdown
+
+    result = build_fund_markdown(
+        "沪深300ETF\n代码: 510300\n最新价: 4.012\n涨跌幅: +0.85% (+0.034)", None
+    )
+
+    assert result == (
+        "**沪深300ETF**\n\n- 代码: 510300\n- 最新价: 4.012\n- 涨跌幅: +0.85% (+0.034)"
+    )
+
+
+def test_build_fund_markdown_title_replaces_chars_that_break_bold():
+    """基金名里的 ``*`` / ``_`` / ``~`` 会破坏 ``**...**`` 结构，替换成全角；正文不转义。
+
+    QQ 的 Markdown 不支持反斜杠转义（``\\+`` 会原样显示），所以不能靠 ``\\`` 。
+    """
+    from src.plugins.fund import build_fund_markdown
+
+    result = build_fund_markdown("易方达(蓝筹精选)*A_1\n2024-01-03: +1.20% (1.00)", None)
+
+    assert result == "**易方达(蓝筹精选)＊A＿1**\n\n2024-01-03: +1.20% (1.00)"
+
+
+def test_build_fund_markdown_leaves_body_punctuation_alone():
+    """正文里的日期、涨跌符号、括号都是我们自己格式化的，原样保留、不加反斜杠。"""
+    from src.plugins.fund import build_fund_markdown
+
+    body = "2024-01-03: +1.20% (1.234)\n2024-01-02: -0.30% (1.200)"
+    result = build_fund_markdown(f"基金A\n\n最近交易日涨跌:\n{body}", None)
+
+    assert result == (
+        "**基金A**\n\n**最近交易日涨跌:**\n\n- 2024-01-03: +1.20% (1.234)\n- 2024-01-02: -0.30% (1.200)"
+    )
+    assert "\\" not in result
+
+
+def test_build_fund_markdown_drops_blank_lines():
+    from src.plugins.fund import build_fund_markdown
+
+    assert build_fund_markdown("基金A\n\n\n\n代码: 1", None) == "**基金A**\n\n代码: 1"
+
+
+def test_build_fund_markdown_handles_bodyless_section():
+    """只有标题没有正文时不留悬空的标记。"""
+    from src.plugins.fund import build_fund_markdown
+
+    assert build_fund_markdown("基金 000000", None) == "**基金 000000**"
+
+
+# ---------- 默认显示天数 ----------
+
+
+def test_default_display_recent_days_is_five():
+    """刷屏问题的一部分：默认从 7 天改成 5 天。两处默认值必须一致，
+    否则 NoneBot 未初始化时 formatters 会退回另一个值。"""
+    from src.plugins.fund.config import Config
+    from src.plugins.fund.formatters import DEFAULT_DISPLAY_RECENT_DAYS
+
+    assert Config().fund_display_recent_days == 5
+    assert DEFAULT_DISPLAY_RECENT_DAYS == 5
+
+
+# ---------- 十大重仓股默认关闭 ----------
+
+
+async def test_holdings_are_not_fetched_by_default():
+    """十大重仓股默认不显示，而且连持仓接口都不请求（省一次网络往返）。"""
+    from src.plugins.fund import queries
+
+    def fake_config(name: str, default: bool) -> bool:
+        # 只有 holdings 开关是关的；其余（如 fund_enable_off_market）必须保持开启，
+        # 否则函数在第一道检查就返回，测不到持仓分支
+        return False if name == "fund_enable_holdings" else default
+
+    fund_ok = {"success": True, "basic_info": None}
+    with (
+        patch("src.plugins.fund.queries.get_fund_data", new=AsyncMock(return_value=fund_ok)),
+        patch("src.plugins.fund.queries.format_fund_info", return_value="基金信息"),
+        patch("src.plugins.fund.queries.get_fund_holdings", new=AsyncMock()) as mock_holdings,
+        patch.object(queries, "_get_config_value", side_effect=fake_config),
+    ):
+        info_text, holdings_text = await queries._query_off_market_fund("002170")
+
+    assert info_text == "基金信息"
+    assert holdings_text is None
+    mock_holdings.assert_not_awaited()
+
+
+async def test_holdings_are_fetched_when_enabled():
+    from src.plugins.fund import queries
+
+    def fake_config(name: str, default: bool) -> bool:
+        return True if name == "fund_enable_holdings" else default
+
+    fund_ok = {"success": True, "basic_info": None}
+    holdings_ok = {"success": True}
+    with (
+        patch("src.plugins.fund.queries.get_fund_data", new=AsyncMock(return_value=fund_ok)),
+        patch("src.plugins.fund.queries.format_fund_info", return_value="基金信息"),
+        patch(
+            "src.plugins.fund.queries.get_fund_holdings", new=AsyncMock(return_value=holdings_ok)
+        ),
+        patch(
+            "src.plugins.fund.queries.format_fund_holdings", return_value="十大重仓股"
+        ) as mock_fmt,
+        patch.object(queries, "_get_config_value", side_effect=fake_config),
+    ):
+        info_text, holdings_text = await queries._query_off_market_fund("002170")
+
+    assert (info_text, holdings_text) == ("基金信息", "十大重仓股")
+    mock_fmt.assert_called_once()
+
+
+def test_holdings_default_is_off_in_config():
+    from src.plugins.fund.config import Config
+
+    assert Config().fund_enable_holdings is False
+
+
+# ---------- handler ----------
+
+
+async def test_fund_handler_sends_markdown(app: App):
+    """回复是一条 Markdown 消息（替代原来的合并转发）。"""
     from src.plugins.fund import fund_query
 
-    async with app.test_api() as ctx:
-        bot = ctx.create_bot(base=OneBotV11Bot, self_id="987654321")
-        event = create_fake_group_message_event("510300")
-        result = await fund_query.rule(bot, event, {})
-        assert result is True
-
-
-@pytest.mark.asyncio
-async def test_fund_query_matcher_stock_code_with_suffix(app: App):
-    """测试带交易所后缀的股票代码匹配"""
-    from nonebot.adapters.onebot.v11 import Bot as OneBotV11Bot
-
-    from src.plugins.fund import fund_query
-
-    async with app.test_api() as ctx:
-        bot = ctx.create_bot(base=OneBotV11Bot, self_id="987654321")
-
-        # 测试深圳股票代码
-        event = create_fake_group_message_event("000001.SZ")
-        result = await fund_query.rule(bot, event, {})
-        assert result is True
-
-        # 测试上海股票代码
-        event2 = create_fake_group_message_event("600000.SH")
-        result2 = await fund_query.rule(bot, event2, {})
-        assert result2 is True
-
-
-@pytest.mark.asyncio
-async def test_fund_query_matcher_beijing_stock(app: App):
-    """测试北交所股票代码匹配"""
-    from nonebot.adapters.onebot.v11 import Bot as OneBotV11Bot
-
-    from src.plugins.fund import fund_query
-
-    async with app.test_api() as ctx:
-        bot = ctx.create_bot(base=OneBotV11Bot, self_id="987654321")
-        event = create_fake_group_message_event("920029.BJ")
-        result = await fund_query.rule(bot, event, {})
-        assert result is True
-
-
-@pytest.mark.asyncio
-async def test_fund_query_handler_with_mocked_data(app: App):
-    """测试 fund_query handler 的完整流程"""
-    from src.plugins.fund import fund_query
-
-    # 准备期望的返回文本
-    expected_info_text = """东吴移动互联混合C
-代码: 002170
-
-最近交易日收益:
-2024-01-03: +1.20%
-2024-01-02: -0.30%
-2024-01-01: +0.50%
-
-阶段收益:
-近1月: 5.20%
-近3月: -2.10%
-近6月: 8.70%
-近1年: 15.30%"""
-
-    with patch("src.plugins.fund.query_by_code_type") as mock_query:
-        mock_query.return_value = (expected_info_text, None)
-
+    info_text = "东吴移动互联混合C\n代码: 002170\n\n阶段收益:\n近1月: 5.20%"
+    with patch(
+        "src.plugins.fund.query_by_code_type", new=AsyncMock(return_value=(info_text, None))
+    ):
         async with app.test_matcher(fund_query) as ctx:
-            bot = ctx.create_bot(base=Bot, self_id="987654321")
-            event = create_fake_group_message_event("002170")
+            bot = _bot(ctx)
+            event = qh.make_group_event("002170")
 
-            expect_bot_not_muted(ctx)
             ctx.receive_event(bot, event)
-            ctx.should_pass_rule()
+            expected = MessageSegment.markdown(
+                "**东吴移动互联混合C**\n\n代码: 002170\n\n**阶段收益:**\n\n近1月: 5.20%"
+            )
+            ctx.should_call_send(event, expected, bot=bot, result=None, exception=None)
 
-            # 声明预期的 API 调用
-            ctx.should_call_api(
-                "send_group_forward_msg",
-                {
-                    "group_id": 654321,
-                    "messages": [
-                        {
-                            "type": "node",
-                            "data": {"name": "", "uin": "987654321", "content": Message(expected_info_text)},
-                        }
-                    ],
-                },
-                result={"message_id": 999},
+
+async def test_fund_handler_includes_holdings_section(app: App):
+    from src.plugins.fund import fund_query
+
+    with patch(
+        "src.plugins.fund.query_by_code_type",
+        new=AsyncMock(return_value=("基金A\n代码: 1", "十大重仓股\n1. X 1.00%")),
+    ):
+        async with app.test_matcher(fund_query) as ctx:
+            bot = _bot(ctx)
+            event = qh.make_group_event("000001")
+
+            ctx.receive_event(bot, event)
+            expected = MessageSegment.markdown(
+                "**基金A**\n\n代码: 1\n\n**十大重仓股**\n\n1. X 1.00%"
+            )
+            ctx.should_call_send(event, expected, bot=bot, result=None, exception=None)
+
+
+async def test_fund_handler_private_message(app: App):
+    """私聊同样走 Markdown 回复。"""
+    from src.plugins.fund import fund_query
+
+    with patch(
+        "src.plugins.fund.query_by_code_type",
+        new=AsyncMock(return_value=("基金A\n代码: 1", None)),
+    ):
+        async with app.test_matcher(fund_query) as ctx:
+            bot = _bot(ctx)
+            event = qh.make_private_event("000001")
+
+            ctx.receive_event(bot, event)
+            ctx.should_call_send(
+                event,
+                MessageSegment.markdown("**基金A**\n\n代码: 1"),
+                bot=bot,
+                result=None,
+                exception=None,
             )
 
 
-@pytest.mark.asyncio
-async def test_fund_query_handler_with_unknown_code(app: App):
-    """测试未知代码类型的处理（静默失败）"""
+async def test_fund_handler_unknown_code_is_silent(app: App):
+    """未知代码静默失败，不发送任何消息。"""
     from src.plugins.fund import CodeType, fund_query
 
-    with patch("src.plugins.fund.identify_code_type") as mock_identify:
-        mock_identify.return_value = CodeType.UNKNOWN
-
+    with patch("src.plugins.fund.identify_code_type", return_value=CodeType.UNKNOWN):
         async with app.test_matcher(fund_query) as ctx:
-            bot = ctx.create_bot(base=Bot, self_id="987654321")
-
-            event = create_fake_group_message_event("000000")
-            expect_bot_not_muted(ctx)
-            ctx.receive_event(bot, event)
+            ctx.receive_event(_bot(ctx), qh.make_group_event("000000"))
             ctx.should_pass_rule()
 
-            # 未知代码应该静默失败，不发送任何消息
-            # 不应该有 API 调用
 
-
-@pytest.mark.asyncio
-async def test_fund_query_handler_with_private_message(app: App):
-    """测试私聊消息的处理"""
-    from nonebot.adapters.onebot.v11 import PrivateMessageEvent
-
+async def test_fund_handler_no_data_is_silent(app: App):
+    """查不到数据时静默失败。"""
     from src.plugins.fund import fund_query
 
-    expected_info_text = "测试基金信息"
-
-    with patch("src.plugins.fund.query_by_code_type") as mock_query:
-        mock_query.return_value = (expected_info_text, None)
-
+    with patch("src.plugins.fund.query_by_code_type", new=AsyncMock(return_value=(None, None))):
         async with app.test_matcher(fund_query) as ctx:
-            bot = ctx.create_bot(base=Bot, self_id="987654321")
-
-            # 创建私聊消息事件
-            event = PrivateMessageEvent(
-                time=int(datetime.now().timestamp()),
-                self_id=987654321,
-                post_type="message",
-                sub_type="friend",
-                user_id=123456,
-                message_type="private",
-                message_id=1,
-                message=Message("002170"),
-                original_message=Message("002170"),
-                raw_message="002170",
-                font=0,
-                sender={
-                    "user_id": 123456,
-                    "nickname": "测试用户",
-                    "sex": "unknown",
-                    "age": 0,
-                },  # type: ignore[arg-type]
-            )
-
-            ctx.receive_event(bot, event)
+            ctx.receive_event(_bot(ctx), qh.make_group_event("000000"))
             ctx.should_pass_rule()
-
-            # 私聊应该调用 send_private_forward_msg
-            ctx.should_call_api(
-                "send_private_forward_msg",
-                {
-                    "user_id": 123456,
-                    "messages": [
-                        {
-                            "type": "node",
-                            "data": {"name": "", "uin": "987654321", "content": Message(expected_info_text)},
-                        }
-                    ],
-                },
-                result={"message_id": 999},
-            )
-
-
-@pytest.mark.asyncio
-async def test_fund_query_multiple_codes(app: App):
-    """测试多个不同类型的代码"""
-    from src.plugins.fund import fund_query
-
-    test_cases = [
-        ("002170", "场外基金"),
-        ("510300", "ETF"),
-        ("000001.SZ", "股票"),
-    ]
-
-    for idx, (code, expected_type) in enumerate(test_cases):
-        with patch("src.plugins.fund.query_by_code_type") as mock_query:
-            mock_query.return_value = (f"{expected_type}信息", None)
-
-            async with app.test_matcher(fund_query) as ctx:
-                bot = ctx.create_bot(base=Bot, self_id="987654321")
-                group_id = 654321 + idx
-                event = create_fake_group_message_event(code, group_id=group_id)
-
-                expect_bot_not_muted(ctx, group_id=group_id)
-                ctx.receive_event(bot, event)
-                ctx.should_pass_rule()
-
-                ctx.should_call_api(
-                    "send_group_forward_msg",
-                    {
-                        "group_id": group_id,
-                        "messages": [
-                            {
-                                "type": "node",
-                                "data": {
-                                    "name": "",
-                                    "uin": "987654321",
-                                    "content": Message(f"{expected_type}信息"),
-                                },
-                            }
-                        ],
-                    },
-                    result={"message_id": 999},
-                )
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v", "-s"])

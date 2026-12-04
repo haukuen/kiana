@@ -41,6 +41,47 @@ def ensure_schema() -> None:
             """,
         ]
     )
+    _ensure_username_column()
+
+
+def _ensure_username_column() -> None:
+    """给旧表补 username 列。
+
+    QQ 官方没有「查群成员信息」的接口，用户名只能在 @ 他的时候记下来。
+    ``ensure_schema`` 把所有语句放在一个事务里，一条失败整体回滚，
+    所以 ALTER 要单独执行，并先用 PRAGMA 确认列不存在。
+    """
+    for table in ("nicknames", "nickname_collections"):
+        columns = {row["name"] for row in db.fetch_all_sync(f"PRAGMA table_info({table})")}
+        if "username" not in columns:
+            db.execute_schema(f"ALTER TABLE {table} ADD COLUMN username TEXT")
+
+
+async def _remember_username(group_id: str, user_id: str, username: str | None) -> None:
+    """把 @ 时拿到的用户名记到两张表里该用户的所有行上（没有名字就跳过）。"""
+    if not username:
+        return
+    for table in ("nicknames", "nickname_collections"):
+        await db.execute(
+            f"UPDATE {table} SET username = ? WHERE group_id = ? AND user_id = ?",  # noqa: S608
+            (username, group_id, user_id),
+        )
+
+
+async def fetch_user_names(group_id: str, user_ids: list[str]) -> dict[str, str]:
+    """批量取用户名（昵称表和集合表里记下的 username）。没记过的用户不在返回里。"""
+    if not user_ids:
+        return {}
+    placeholders = ",".join("?" * len(user_ids))
+    rows = await db.fetch_all(
+        _user_names_sql(placeholders), (group_id, *user_ids, group_id, *user_ids)
+    )
+    return {row["user_id"]: row["username"] for row in rows}
+
+
+def _user_names_sql(placeholders: str) -> str:
+    # placeholders 只含 "?" 和 ","，值全部走参数绑定
+    return f"SELECT user_id, username FROM nicknames WHERE group_id = ? AND user_id IN ({placeholders}) AND username IS NOT NULL UNION SELECT user_id, username FROM nickname_collections WHERE group_id = ? AND user_id IN ({placeholders}) AND username IS NOT NULL"  # noqa: S608
 
 
 # ============== 昵称 CRUD 操作 ==============
@@ -197,12 +238,13 @@ async def name_exists_as_collection(group_id: str, name: str) -> bool:
 
 
 async def fetch_collection_members(group_id: str, collection_name: str) -> list[str]:
-    """获取指定集合的成员列表"""
+    """获取指定集合的成员列表（按 openid 排序，保证回复里成员顺序稳定）"""
     rows = await db.fetch_all(
         """
         SELECT user_id
         FROM nickname_collections
         WHERE group_id = ? AND collection_name = ?
+        ORDER BY user_id
         """,
         (group_id, collection_name),
     )
@@ -415,7 +457,13 @@ async def upgrade_nickname_to_collection(
     if users_to_add:
         await add_collection_members(group_id, nickname, users_to_add)
 
+    # 昵称行马上要被删掉，先把原占用者的用户名带到新的集合行上，不然名字就丢了
+    occupied_name = (await fetch_user_names(group_id, [occupied_user_id])).get(occupied_user_id)
+
     await delete_single_nickname(group_id, occupied_user_id, nickname)
     await delete_single_nickname(group_id, new_user_id, nickname)
+
+    if occupied_name:
+        await _remember_username(group_id, occupied_user_id, occupied_name)
 
     return True, None

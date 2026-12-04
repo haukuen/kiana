@@ -52,7 +52,10 @@ async def _query_off_market_fund(code: str) -> tuple[str | None, str | None]:
 
     info_text = format_fund_info(code, fund_data)
 
-    # 获取持仓数据
+    # 获取持仓数据。默认关闭：带上十大重仓股回复太长，关闭时连请求都不发。
+    if not _get_config_value("fund_enable_holdings", False):
+        return info_text, None
+
     holdings_data = await get_fund_holdings(code)
     holdings_text = None
     if holdings_data["success"]:

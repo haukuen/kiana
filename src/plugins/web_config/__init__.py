@@ -3,7 +3,7 @@
 挂载:
 - `/web_config/api/*`: REST 接口 (routes.py)
 - `/web_config/static/*`: 静态文件 (static/, 另一 agent 负责)
-所有路径前缀均用 `/web_config/`,避免与 OneBot `/onebot/v11/` 冲突。
+所有路径前缀均用 `/web_config/`,避免与适配器的回调路径冲突。
 """
 
 from __future__ import annotations

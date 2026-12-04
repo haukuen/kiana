@@ -18,7 +18,9 @@ from .scanner import scan_all_plugins
 
 logger = logging.getLogger("web_config.routes")
 
-router = APIRouter(prefix="/web_config/api", tags=["web_config"], dependencies=[Depends(verify_token)])
+router = APIRouter(
+    prefix="/web_config/api", tags=["web_config"], dependencies=[Depends(verify_token)]
+)
 
 # 合法环境变量名:`^[A-Za-z_][A-Za-z0-9_]*$`。防止 key 含 `\n` 等字符
 # 在 .env 中造成注入(例如 `"a\nEVIL=injected"` 会被 python-dotenv 当成新变量)。

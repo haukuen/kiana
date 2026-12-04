@@ -20,7 +20,7 @@ def _get_config_value(attr_name: str, default_value: Any) -> Any:
 
 
 # 默认配置常量
-DEFAULT_DISPLAY_RECENT_DAYS = 7
+DEFAULT_DISPLAY_RECENT_DAYS = 5
 
 
 def _extract_price_data(latest: pd.Series, previous: pd.Series | None) -> dict | None:

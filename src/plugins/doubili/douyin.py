@@ -48,10 +48,11 @@ AWEME_DETAIL_URL = "https://www.douyin.com/aweme/v1/web/aweme/detail/"
 
 DETAIL_RETRY_DELAYS = (0.5, 1.0)
 
-# 匹配抖音链接的模式
+# 匹配抖音链接的模式。
+# 短链结尾的 "/" 一起吃掉，否则从带参数的 URL 中间截断；类型与下游 parse_share_url 保持一致。
 PATTERNS = {
     "douyin": re.compile(
-        r"https?://(?:v\.douyin\.com/[A-Za-z\d_-]+|www\.douyin\.com/(?:video|note)/\d+)"
+        r"https?://(?:v\.douyin\.com/[A-Za-z\d_-]+/?|www\.douyin\.com/(?:slides|video|note)/\d+)"
     ),
 }
 
@@ -265,7 +266,8 @@ async def extract_video_info(text: str) -> tuple[str, str]:
     """从文本中提取内容类型和ID
 
     Returns:
-        (content_type, video_id) 元组，content_type 为 "video" 或 "note"，未找到返回 ("", "")
+        (content_type, video_id) 元组，content_type 为 "video" / "note" / "slides"，
+        未找到返回 ("", "")
     """
     if matched := PATTERNS["douyin"].search(text):
         share_url = matched[0]
@@ -274,8 +276,10 @@ async def extract_video_info(text: str) -> tuple[str, str]:
         if "v.douyin.com" in share_url:
             share_url = await get_redirect_url(share_url)
 
-        # 从URL中提取内容类型和ID
-        if content_match := re.search(r"(video|note)/(\d+)", share_url):
+        # 从URL中提取内容类型和ID。
+        # slides（图文集）也要认：落地页是 /share/slides/<id>/，下游 parse_share_url 同样支持，
+        # 这里漏掉的话图文作品在第一道门就被拦掉了。
+        if content_match := re.search(r"(slides|video|note)/(\d+)", share_url):
             return (content_match[1], content_match[2])
 
     return ("", "")

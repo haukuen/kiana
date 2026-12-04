@@ -5,26 +5,23 @@ description = "kiana"
 readme = "README.md"
 requires-python = ">=3.13, <3.14"
 dependencies = [
-    "nonebot-adapter-onebot>=2.4.3",
+    "nonebot-adapter-qq>=1.7.2",
     "nonebot2[fastapi,httpx,websockets]>=2.2.1",
     "langid>=1.1.6",
     "httpx>=0.27.2",
-    "nonebot-plugin-alconna>=0.53.1",
+    "python-socks[asyncio]>=2.8.0",
     "nonebot-plugin-apscheduler>=0.5.0",
-    "nonebot-plugin-withdraw>=0.4.0",
     "matplotlib>=3.10.1",
     "numpy>=2.3.0",
     "akshare>=1.17.44",
     "openai>=3.13.0",
     "anthropic>=1.5.0",
     "httpx2>=2.12.0",
+    "pillow>=12.0.0",
 ]
 
 [tool.nonebot]
-adapters = [
-    { name = "OneBot V11", module_name = "nonebot.adapters.onebot.v11" },
-]
-plugins = ["nonebot_plugin_withdraw"]
+plugins = []
 plugin_dirs = ["src/plugins"]
 builtin_plugins = []
 

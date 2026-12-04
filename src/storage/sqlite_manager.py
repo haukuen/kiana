@@ -36,6 +36,20 @@ class SQLiteManager:
             for statement in statements:
                 self._conn.execute(statement)
 
+    def fetch_all_sync(self, sql: str, params: Sequence[Any] | None = None) -> list[sqlite3.Row]:
+        """Run a read-only query synchronously.
+
+        Only meant for startup-time schema inspection (e.g. ``PRAGMA table_info``)
+        before the event loop is driving :meth:`execute` / :meth:`fetch_all`.
+        """
+        args = tuple(params) if params is not None else ()
+        return self._conn.execute(sql, args).fetchall()
+
+    def execute_schema(self, sql: str) -> None:
+        """Run a single schema-altering statement synchronously."""
+        with self._conn:
+            self._conn.execute(sql)
+
     async def execute(self, sql: str, params: Sequence[Any] | None = None) -> None:
         await self._run(sql, params, fetch_kind=None)
 

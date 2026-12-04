@@ -4,10 +4,9 @@ import ssl
 import langid
 from httpx import AsyncClient, HTTPStatusError, RequestError
 from nonebot import get_plugin_config, logger, on_command
-from nonebot.adapters.onebot.v11 import Bot, Message, MessageEvent, MessageSegment
+from nonebot.adapters.qq import Bot, Message, MessageSegment, QQMessageEvent
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
-from nonebot.rule import Rule
 from nonebot.typing import T_State
 
 from .config import Config
@@ -33,36 +32,24 @@ def get_anime_trace_failure_message(error: Exception) -> str:
     return "处理图片失败，请稍后重试"
 
 
-def has_image() -> Rule:
-    def _has_image(event: MessageEvent) -> bool:
-        if event.reply:
-            # 检查回复的消息中是否包含图片
-            for seg in event.reply.message:
-                if seg.type == "image":
-                    return True
-        return False
-
-    return Rule(_has_image)
-
-
 anime_trace = on_command("搜番", aliases={"以图搜番"}, priority=1, block=True)
 
 
 @anime_trace.handle()
 async def handle_anime_trace(
     bot: Bot,
-    event: MessageEvent,
+    event: QQMessageEvent,
     state: T_State,
     msg: Message = CommandArg(),
 ):
-    # 首先检查是否是回复消息
-    if event.reply:
-        for seg in event.reply.message:
+    # 先看引用的消息里有没有图片（QQ 的引用消息走 message_type=103，由适配器填进 event.reply）
+    if reply_message := event.get_reply_message():
+        for seg in reply_message:
             if seg.type == "image":
                 state["image"] = seg.data["url"]
                 break
 
-    # 如果不是回复消息，检查命令中是否包含图片
+    # 如果不是引用图片，检查命令中是否包含图片
     if "image" not in state and msg["image"]:
         state["image"] = msg["image"][0].data["url"]
 

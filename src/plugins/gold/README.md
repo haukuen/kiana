@@ -53,8 +53,8 @@ Bot: [默认时间范围走势图]
 | `gold_enable_price_query` | bool | true | 是否启用金价查询功能 |
 | `gold_enable_chart` | bool | true | 是否启用金价走势图功能 |
 | `gold_group_mode` | str | "all" | 群组控制模式：all/whitelist/blacklist |
-| `gold_group_whitelist` | list | [] | 白名单群组 |
-| `gold_group_blacklist` | list | [] | 黑名单群组 |
+| `gold_group_whitelist` | list | [] | 白名单群组（填群 openid） |
+| `gold_group_blacklist` | list | [] | 黑名单群组（填群 openid） |
 | `cooldown_time` | int | 1 | 冷却时间（秒） |
 | `price_fetch_interval` | int | 600 | 金价获取间隔时间（秒） |
 | `chart_window_hours` | int | 120 | 趋势图默认展示时间窗口（小时） |

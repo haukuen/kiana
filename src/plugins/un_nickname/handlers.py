@@ -1,22 +1,20 @@
 import re
 
 from nonebot import get_plugin_config, logger, on_message, on_notice
-from nonebot.adapters.onebot.v11 import (
-    Bot,
-    Event,
-    GroupDecreaseNoticeEvent,
-    GroupMessageEvent,
+from nonebot.adapters.qq import (
+    GroupMemberRemoveEvent,
     Message,
     MessageSegment,
+    QQMessageEvent,
 )
-from nonebot.adapters.onebot.v11.exception import ActionFailed
+from nonebot.matcher import Matcher
 
-from src.plugins.forward_utils import send_forward_message
-
+from ..qq_helpers import get_group_id, get_mention_names, get_user_id
 from .cache import get_cached_collection_map, get_cached_nickname_map
 from .config import Config
 from .db import (
     _add_to_existing_collection,
+    _remember_username,
     add_collection_members,
     add_nickname_record,
     clear_user_nicknames,
@@ -24,6 +22,7 @@ from .db import (
     delete_nicknames_from_data,
     fetch_all_collections_summary,
     fetch_collection_members,
+    fetch_user_names,
     fetch_user_nicknames,
     name_exists_as_collection,
     name_exists_as_nickname,
@@ -34,11 +33,12 @@ from .db import (
 )
 from .utils import (
     AT_NICKNAME_PATTERN,
+    at_tag,
     build_delete_reply,
+    escape_markdown,
     extract_all_at_qq,
     extract_at_qq_and_nickname,
     extract_at_qq_from_message,
-    get_member_names,
     parse_collection_name_from_command,
     parse_delete_command,
     split_nickname_list,
@@ -52,80 +52,70 @@ config: Config = get_plugin_config(Config)
 # ============== Rule 函数 ==============
 
 
-def _get_add_nickname_message(event: GroupMessageEvent) -> Message:
-    """引用命令使用适配器处理前的消息，以保留回复目标 @。"""
-    return event.original_message if event.reply is not None else event.message
+def _text_of(event: QQMessageEvent) -> str:
+    return event.get_plaintext().strip()
 
 
-def is_adding_nickname(event: GroupMessageEvent) -> bool:
+def _has_at(event: QQMessageEvent) -> bool:
+    return any(seg.type == "mention_user" for seg in event.get_message())
+
+
+def is_adding_nickname(event: QQMessageEvent) -> bool:
     """检查是否为添加昵称命令"""
-    msg = _get_add_nickname_message(event)
-    has_at = any(seg.type == "at" for seg in msg)
-    text = msg.extract_plain_text().strip()
-    return has_at and text.startswith("昵称")
+    text = _text_of(event)
+    return _has_at(event) and text.startswith("昵称")
 
 
-def is_replacing_nickname(event: GroupMessageEvent) -> bool:
+def is_replacing_nickname(event: QQMessageEvent) -> bool:
     """检查消息是否包含 'at昵称' 触发语法"""
-    text = event.message.extract_plain_text()
-    return bool(AT_NICKNAME_PATTERN.search(text))
+    return bool(AT_NICKNAME_PATTERN.search(event.get_plaintext()))
 
 
-def is_deleting_nickname(event: GroupMessageEvent) -> bool:
+def is_deleting_nickname(event: QQMessageEvent) -> bool:
     """检查是否为删除昵称命令"""
-    msg = event.message
-    text = msg.extract_plain_text().strip()
-    return text.startswith(("删除昵称", "移除昵称")) and any(seg.type == "at" for seg in msg)
+    return _text_of(event).startswith(("删除昵称", "移除昵称")) and _has_at(event)
 
 
-def is_clearing_nickname(event: GroupMessageEvent) -> bool:
+def is_clearing_nickname(event: QQMessageEvent) -> bool:
     """检查是否为清空昵称命令"""
-    msg = event.message
-    text = msg.extract_plain_text().strip()
-    return text.startswith(("清空昵称", "清除昵称")) and any(seg.type == "at" for seg in msg)
+    return _text_of(event).startswith(("清空昵称", "清除昵称")) and _has_at(event)
 
 
-def is_group_decrease_event(event: Event) -> bool:
-    """检查是否为群成员减少事件"""
-    return isinstance(event, GroupDecreaseNoticeEvent)
+def is_group_decrease_event(event: GroupMemberRemoveEvent) -> bool:
+    """检查是否为群成员退群事件"""
+    return isinstance(event, GroupMemberRemoveEvent)
 
 
-def is_managing_collection(event: GroupMessageEvent) -> bool:
+def is_managing_collection(event: QQMessageEvent) -> bool:
     """检查是否为集合管理命令: 集合 xxx @人"""
-    text = event.message.extract_plain_text().strip()
-    has_at = any(seg.type == "at" for seg in event.message)
-    return text.startswith("集合 ") and has_at
+    return _text_of(event).startswith("集合 ") and _has_at(event)
 
 
-def is_viewing_collection(event: GroupMessageEvent) -> bool:
+def is_viewing_collection(event: QQMessageEvent) -> bool:
     """检查是否为查看集合命令: 集合 xxx (无@)"""
-    text = event.message.extract_plain_text().strip()
-    has_at = any(seg.type == "at" for seg in event.message)
-    return text.startswith("集合 ") and not has_at and text != "集合列表"
+    text = _text_of(event)
+    return text.startswith("集合 ") and not _has_at(event) and text != "集合列表"
 
 
-def is_listing_collections(event: GroupMessageEvent) -> bool:
+def is_listing_collections(event: QQMessageEvent) -> bool:
     """检查是否为列出集合命令"""
-    text = event.message.extract_plain_text().strip()
-    return text == "集合列表"
+    return _text_of(event) == "集合列表"
 
 
-def is_removing_from_collection(event: GroupMessageEvent) -> bool:
+def is_removing_from_collection(event: QQMessageEvent) -> bool:
     """检查是否为移除集合成员命令"""
-    text = event.message.extract_plain_text().strip()
-    has_at = any(seg.type == "at" for seg in event.message)
-    return text.startswith("移除集合 ") and has_at
+    return _text_of(event).startswith("移除集合 ") and _has_at(event)
 
 
-def is_deleting_collection(event: GroupMessageEvent) -> bool:
+def is_deleting_collection(event: QQMessageEvent) -> bool:
     """检查是否为删除集合命令"""
-    text = event.message.extract_plain_text().strip()
-    return text.startswith("删除集合 ")
+    return _text_of(event).startswith("删除集合 ")
 
 
 # ============== Matchers ==============
 
 add_nickname_matcher = on_message(rule=is_adding_nickname, priority=5, block=True)
+# block=False：替换失败或没命中昵称时不拦截，让同一句里的其他命令（如果有）继续匹配
 replace_nickname_matcher = on_message(rule=is_replacing_nickname, priority=10, block=False)
 delete_nickname_matcher = on_message(rule=is_deleting_nickname, priority=5, block=True)
 clear_nickname_matcher = on_message(rule=is_clearing_nickname, priority=5, block=True)
@@ -139,69 +129,53 @@ remove_from_collection_matcher = on_message(
 delete_collection_matcher = on_message(rule=is_deleting_collection, priority=5, block=True)
 
 
-# ============== 辅助函数 ==============
-
-
-def _resolve_at_target(
-    name: str,
-    sender_id: str,
-    nickname_to_qq: dict[str, str],
-    collection_to_users: dict[str, list[str]],
-    active_member_ids: set[str] | None = None,
-) -> list[MessageSegment] | None:
-    """解析 at 目标，返回消息段列表或 None（未找到）"""
-    qq = nickname_to_qq.get(name)
-    if qq and (active_member_ids is None or qq in active_member_ids):
-        return [MessageSegment.at(qq)]
-
-    members = collection_to_users.get(name)
-    if members:
-        filtered = [
-            uid
-            for uid in members
-            if uid != sender_id and (active_member_ids is None or uid in active_member_ids)
-        ]
-        if filtered:
-            return [MessageSegment.at(uid) for uid in filtered]
-
-    return None
-
-
 # ============== Handlers ==============
 
 
-async def _send_nickname_list(
-    bot: Bot, event: GroupMessageEvent, nicknames: list[str], prefix: str, forward_title: str
-) -> None:
-    """发送昵称列表，过多时使用合并转发避免刷屏"""
+async def _send_split(matcher: type[Matcher], nicknames: list[str], prefix: str) -> None:
+    """发送昵称列表：短的一条发完；长的按长度切分，前几条用 send、最后一条用 finish 结束 matcher。"""
     text = ", ".join(nicknames)
-    if len(text) > 200:
-        # 合并转发中每个节点也是一条独立消息，超长同样会被 QQ 拒发，
-        # 因此先按长度切分，每段作为一个转发节点。
-        nodes = [
-            {
-                "type": "node",
-                "data": {"name": forward_title, "uin": bot.self_id, "content": ", ".join(group)},
-            }
-            for group in split_nickname_list(nicknames)
-        ]
-        await send_forward_message(bot, event, nodes)
-    else:
-        await add_nickname_matcher.finish(f"{prefix}{text}")
+    if len(text) <= 200:
+        await matcher.finish(f"{prefix}{text}")
+        return
+
+    # QQ 官方没有合并转发，按长度切分后逐条发送
+    groups = split_nickname_list(nicknames)
+    for index, group in enumerate(groups):
+        segment_text = ", ".join(group)
+        is_last = index == len(groups) - 1
+        content = prefix + segment_text if index == 0 else segment_text
+        if is_last:
+            await matcher.finish(content)
+        else:
+            await matcher.send(content)
+
+
+async def _remember_mentioned_names(
+    group_id: str, event: QQMessageEvent, user_ids: list[str]
+) -> None:
+    """把 @ 时拿到的用户名记到库里（QQ 官方没有群成员信息接口，名字只能这时候拿）。"""
+    mention_names = get_mention_names(event)
+    for uid in user_ids:
+        await _remember_username(group_id, uid, mention_names.get(uid))
 
 
 @add_nickname_matcher.handle()
-async def handle_add_nickname(bot: Bot, event: GroupMessageEvent) -> None:
-    msg = _get_add_nickname_message(event)
+async def handle_add_nickname(event: QQMessageEvent) -> None:
+    msg = event.get_message()
     at_qq, nickname = extract_at_qq_and_nickname(msg)
 
     if not at_qq:
         return
 
+    group_id = get_group_id(event)
+    if group_id is None:
+        return
+
     if not nickname:
-        existing = await fetch_user_nicknames(str(event.group_id), at_qq)
+        existing = await fetch_user_nicknames(group_id, at_qq)
         if existing:
-            await _send_nickname_list(bot, event, existing, "该用户的昵称:", "昵称列表")
+            await _send_split(add_nickname_matcher, existing, "该用户的昵称:")
         else:
             await add_nickname_matcher.finish("该用户没有任何昵称")
         return
@@ -211,10 +185,9 @@ async def handle_add_nickname(bot: Bot, event: GroupMessageEvent) -> None:
         await add_nickname_matcher.finish(error_msg)
         return
 
-    group_id = str(event.group_id)
-
     if await name_exists_as_collection(group_id, nickname):
         success, message = await _add_to_existing_collection(group_id, nickname, at_qq)
+        await _remember_mentioned_names(group_id, event, [at_qq])
         await add_nickname_matcher.finish(message)
         return
 
@@ -224,221 +197,44 @@ async def handle_add_nickname(bot: Bot, event: GroupMessageEvent) -> None:
             group_id, nickname, at_qq, occupied_user_id
         )
         if success:
-            msg = "已升级为集合"
-            try:
-                member_info = await bot.get_group_member_info(
-                    group_id=int(group_id), user_id=int(occupied_user_id)
-                )
-                occupied_user_name = (
-                    member_info.get("card") or member_info.get("nickname") or occupied_user_id
-                )
-                msg = f"已升级为集合，还有一个是{occupied_user_name}"
-            except Exception as e:
-                logger.warning(f"获取用户 {occupied_user_id} 信息失败: {e}")
-            await add_nickname_matcher.finish(msg)
+            await _remember_mentioned_names(group_id, event, [at_qq])
+            names = await fetch_user_names(group_id, [occupied_user_id])
+            occupied_user_name = names.get(occupied_user_id)
+            msg_text = (
+                f"已升级为集合，还有一个是{occupied_user_name}"
+                if occupied_user_name
+                else "已升级为集合"
+            )
+            await add_nickname_matcher.finish(msg_text)
         else:
             await add_nickname_matcher.finish(error_msg)
         return
 
     if await add_nickname_record(group_id, at_qq, nickname):
+        await _remember_mentioned_names(group_id, event, [at_qq])
         await add_nickname_matcher.finish(f"昵称'{nickname}'成功绑定到用户!")
     else:
         await add_nickname_matcher.finish(f"用户已有昵称'{nickname}'!")
 
 
-def _replace_text_segment(
-    text: str,
-    matches: list[re.Match[str]],
-    sender_id: str,
-    nickname_to_qq: dict[str, str],
-    collection_to_users: dict[str, list[str]],
-    active_member_ids: set[str] | None = None,
-) -> tuple[list[MessageSegment], bool]:
-    """替换单个 text 段中的 at 昵称，返回（消息段列表, 是否发生替换）"""
-    parts: list[MessageSegment] = []
-    replaced = False
-    last_pos = 0
-
-    for match in matches:
-        start, end = match.span()
-        if start > last_pos:
-            parts.append(MessageSegment.text(text[last_pos:start]))
-
-        name = match.group(1)
-        at_segments = _resolve_at_target(
-            name,
-            sender_id,
-            nickname_to_qq,
-            collection_to_users,
-            active_member_ids,
-        )
-        if at_segments:
-            parts.extend(at_segments)
-            replaced = True
-        else:
-            parts.append(MessageSegment.text(match.group()))
-        last_pos = end
-
-    if last_pos < len(text):
-        parts.append(MessageSegment.text(text[last_pos:]))
-
-    return parts, replaced
-
-
-def _build_replacement_message(
-    message: Message,
-    reply_message_id: int,
-    matches_by_text: dict[str, list[re.Match[str]]],
-    sender_id: str,
-    nickname_to_qq: dict[str, str],
-    collection_to_users: dict[str, list[str]],
-    active_member_ids: set[str] | None = None,
-) -> tuple[Message, bool]:
-    """构造引用原消息的昵称与集合替换消息。"""
-    new_msg = Message(MessageSegment.reply(reply_message_id))
-    replaced = False
-
-    for seg in message:
-        if seg.type != "text":
-            new_msg.append(seg)
-            continue
-
-        matches = matches_by_text.get(seg.data["text"])
-        if not matches:
-            new_msg.append(seg)
-            continue
-
-        parts, did_replace = _replace_text_segment(
-            seg.data["text"],
-            matches,
-            sender_id,
-            nickname_to_qq,
-            collection_to_users,
-            active_member_ids,
-        )
-        new_msg.extend(parts)
-        replaced = replaced or did_replace
-
-    return new_msg, replaced
-
-
-def _collect_text_matches(message: Message) -> dict[str, list[re.Match[str]]]:
-    """收集消息中需要解析的 at 名称。"""
-    matches_by_text: dict[str, list[re.Match[str]]] = {}
-    for seg in message:
-        if seg.type != "text":
-            continue
-        text = seg.data["text"]
-        if text not in matches_by_text:
-            matches = list(AT_NICKNAME_PATTERN.finditer(text))
-            if matches:
-                matches_by_text[text] = matches
-    return matches_by_text
-
-
-async def _retry_replacement_after_send_failure(
-    bot: Bot,
-    event: GroupMessageEvent,
-    matches_by_text: dict[str, list[re.Match[str]]],
-    sender_id: str,
-    nickname_to_qq: dict[str, str],
-    collection_to_users: dict[str, list[str]],
-    failed_message: Message,
-) -> None:
-    """过滤非群成员后静默重试一次。"""
-    group_id = str(event.group_id)
-    try:
-        members = await bot.call_api(
-            "get_group_member_list", group_id=event.group_id, no_cache=True
-        )
-        active_member_ids = {str(member["user_id"]) for member in members}
-    except Exception as error:
-        logger.warning(f"获取群 {group_id} 成员列表失败，放弃昵称消息重试: {error}")
-        return
-
-    retry_msg, retry_replaced = _build_replacement_message(
-        event.message,
-        event.message_id,
-        matches_by_text,
-        sender_id,
-        nickname_to_qq,
-        collection_to_users,
-        active_member_ids,
-    )
-    if retry_msg == failed_message:
-        logger.warning(f"群 {group_id} 发送失败，但未发现非群成员，不再重试")
-        return
-    if not retry_replaced:
-        logger.info(f"群 {group_id} 的 at 目标均已退群，不再发送")
-        return
-
-    try:
-        await bot.send(event, retry_msg)
-    except Exception as error:
-        logger.warning(f"群 {group_id} 过滤非群成员后仍发送失败: {error}")
-
-
-@replace_nickname_matcher.handle()
-async def handle_replace_nickname(bot: Bot, event: GroupMessageEvent) -> None:
-    """处理昵称替换，将 'at昵称' 替换为实际的 @mentions"""
-    group_id = str(event.group_id)
-    sender_id = str(event.user_id)
-    matches_by_text = _collect_text_matches(event.message)
-    if not matches_by_text:
-        return
-
-    try:
-        nickname_to_qq = await get_cached_nickname_map(group_id)
-        collection_to_users = await get_cached_collection_map(group_id)
-    except Exception as error:
-        logger.warning(f"读取群 {group_id} 昵称数据失败，跳过替换: {error}")
-        return
-
-    new_msg, replaced = _build_replacement_message(
-        event.message,
-        event.message_id,
-        matches_by_text,
-        sender_id,
-        nickname_to_qq,
-        collection_to_users,
-    )
-    if not replaced:
-        return
-
-    try:
-        await bot.send(event, new_msg)
-    except ActionFailed as send_error:
-        logger.warning(f"群 {group_id} 昵称消息发送失败，尝试过滤非群成员: {send_error}")
-        # NapCat 无法解析非群成员时会在真正发送前让整条消息失败。
-        await _retry_replacement_after_send_failure(
-            bot,
-            event,
-            matches_by_text,
-            sender_id,
-            nickname_to_qq,
-            collection_to_users,
-            new_msg,
-        )
-    except Exception as error:
-        logger.warning(f"群 {group_id} 昵称消息发送失败，跳过重试: {error}")
-
-
 @delete_nickname_matcher.handle()
-async def handle_delete_nickname(bot: Bot, event: GroupMessageEvent) -> None:
-    msg = event.message
-    text = msg.extract_plain_text().strip()
+async def handle_delete_nickname(event: QQMessageEvent) -> None:
+    msg = event.get_message()
+    text = _text_of(event)
 
     at_qq = extract_at_qq_from_message(msg)
     if not at_qq:
         await delete_nickname_matcher.finish("请@要删除昵称的用户")
         return
 
+    group_id = get_group_id(event)
+    if group_id is None:
+        return
+
     nicknames = parse_delete_command(text)
     if not nicknames:
         await delete_nickname_matcher.finish("请指定要删除的昵称")
         return
-
-    group_id = str(event.group_id)
 
     user_nicknames = await fetch_user_nicknames(group_id, at_qq)
     if not user_nicknames:
@@ -452,34 +248,153 @@ async def handle_delete_nickname(bot: Bot, event: GroupMessageEvent) -> None:
 
 
 @clear_nickname_matcher.handle()
-async def handle_clear_nickname(bot: Bot, event: GroupMessageEvent) -> None:
-    at_qq = extract_at_qq_from_message(event.message)
-
+async def handle_clear_nickname(event: QQMessageEvent) -> None:
+    at_qq = extract_at_qq_from_message(event.get_message())
     if not at_qq:
         await clear_nickname_matcher.finish("请@要清空昵称的用户")
         return
 
-    group_id = str(event.group_id)
+    group_id = get_group_id(event)
+    if group_id is None:
+        return
 
     cleared_nicknames = await clear_user_nicknames(group_id, at_qq)
     if not cleared_nicknames:
         await clear_nickname_matcher.finish("该用户没有任何昵称")
         return
 
-    await _send_nickname_list(bot, event, cleared_nicknames, "已清空该用户的所有昵称：", "清空昵称")
+    await _send_split(clear_nickname_matcher, cleared_nicknames, "已清空该用户的所有昵称：")
+
+
+# ============== at昵称 → 真正的 @ ==============
+#
+# QQ 官方机器人 @ 指定成员只有一种写法（2026-12 真机验证，主动/被动回复都能触发通知）：
+# 必须是 Markdown 消息（msg_type=2），用 <qqbot-at-user id="member_openid" />，标签后跟文字。
+# 所以替换消息不再是「消息段列表」而是一条 Markdown；原话里的 Markdown 语法字符要转义。
+
+
+def _resolve_at_targets(
+    name: str,
+    sender_id: str,
+    nickname_to_qq: dict[str, str],
+    collection_to_users: dict[str, list[str]],
+) -> list[str]:
+    """解析 at 目标的 openid 列表；未找到返回空列表。
+
+    单个昵称就 @ 那一个人；集合 @ 除发送者自己以外的所有成员。
+    """
+    openid = nickname_to_qq.get(name)
+    if openid:
+        return [openid]
+
+    members = collection_to_users.get(name)
+    if members:
+        return [uid for uid in members if uid != sender_id]
+
+    return []
+
+
+def _collect_text_matches(message: Message) -> dict[str, list[re.Match[str]]]:
+    """收集消息里所有 at 名的匹配，按所在 text 段的原文分组。"""
+    matches_by_text: dict[str, list[re.Match[str]]] = {}
+    for seg in message:
+        if seg.type != "text":
+            continue
+        text = seg.data["text"]
+        if text not in matches_by_text:
+            matches = list(AT_NICKNAME_PATTERN.finditer(text))
+            if matches:
+                matches_by_text[text] = matches
+    return matches_by_text
+
+
+def build_replacement_markdown(
+    message: Message,
+    sender_id: str,
+    nickname_to_qq: dict[str, str],
+    collection_to_users: dict[str, list[str]],
+) -> str | None:
+    """把消息里的 ``at昵称`` 换成 @ 标签，返回一条 Markdown；没有任何替换时返回 None。
+
+    按原话的顺序直接拼接，不用分隔符：切出来的片段本身带着原来的空格
+    （``喂 at老张 吃饭`` → ``"喂 "`` / 标签 / ``" 吃饭"``），再加分隔符会出现双空格。
+    原话是用户随便打的字，拼进 Markdown 前要转义语法字符（:func:`escape_markdown`）。
+    非文本段（图片等）Markdown 装不下，用占位符标注，避免悄悄丢内容。
+    """
+    parts: list[str] = []
+    replaced = False
+
+    for seg in message:
+        if seg.type != "text":
+            parts.append("[图片]" if seg.type == "image" else f"[{seg.type}]")
+            continue
+
+        text = seg.data["text"]
+        last_pos = 0
+        for match in AT_NICKNAME_PATTERN.finditer(text):
+            targets = _resolve_at_targets(
+                match.group(1), sender_id, nickname_to_qq, collection_to_users
+            )
+            if not targets:
+                continue
+            if match.start() > last_pos:
+                parts.append(escape_markdown(text[last_pos : match.start()]))
+            # 同一个名字展开成多个标签（集合）时，标签之间要用空格隔开，连在一起会解析失败
+            parts.append(" ".join(at_tag(uid) for uid in targets))
+            last_pos = match.end()
+            replaced = True
+        if last_pos < len(text):
+            parts.append(escape_markdown(text[last_pos:]))
+
+    if not replaced:
+        return None
+
+    markdown = "".join(parts)
+    # @ 标签后面必须跟着内容，否则不生效：标签在末尾、或紧挨着 [图片] 这类占位符时补一个空格
+    if markdown.endswith("/>") or "/>[" in markdown:
+        markdown = markdown.replace("/>[", "/> [")
+        if markdown.endswith("/>"):
+            markdown += " "
+    return markdown
+
+
+@replace_nickname_matcher.handle()
+async def handle_replace_nickname(event: QQMessageEvent) -> None:
+    """处理昵称替换，将 'at昵称' 替换为真正的 @"""
+    # 先看有没有 at 名，没有就不碰数据库
+    if not _collect_text_matches(event.get_message()):
+        return
+
+    group_id = get_group_id(event)
+    if group_id is None:
+        return
+    sender_id = get_user_id(event) or ""
+
+    try:
+        nickname_to_qq = await get_cached_nickname_map(group_id)
+        collection_to_users = await get_cached_collection_map(group_id)
+    except Exception as error:
+        logger.warning(f"读取群 {group_id} 昵称数据失败，跳过替换: {error}")
+        return
+
+    markdown = build_replacement_markdown(
+        event.get_message(), sender_id, nickname_to_qq, collection_to_users
+    )
+    if markdown is None:
+        return
+
+    try:
+        await replace_nickname_matcher.send(MessageSegment.markdown(markdown))
+    except Exception as error:
+        # 只记日志不重试：目标可能已退群，QQ 官方没有群成员列表接口可用于过滤
+        logger.warning(f"群 {group_id} 昵称消息发送失败: {error}")
 
 
 @group_decrease_matcher.handle()
-async def handle_group_decrease(bot: Bot, event: GroupDecreaseNoticeEvent) -> None:
-    """监听群成员减少事件，自动清理该用户的昵称"""
-    group_id = str(event.group_id)
-    user_id = str(event.user_id)
-    bot_id = str(bot.self_id)
-
-    # 跳过机器人自身的退群事件
-    if user_id == bot_id:
-        logger.debug(f"机器人自身退出群 {group_id}，跳过昵称清理")
-        return
+async def handle_group_decrease(event: GroupMemberRemoveEvent) -> None:
+    """监听群成员退群事件，自动清理该用户的昵称"""
+    group_id = event.group_openid
+    user_id = event.member_openid
 
     cleared_nicknames = await clear_user_nicknames(group_id, user_id)
     if cleared_nicknames:
@@ -496,8 +411,8 @@ async def handle_group_decrease(bot: Bot, event: GroupDecreaseNoticeEvent) -> No
 
 
 @manage_collection_matcher.handle()
-async def handle_manage_collection(bot: Bot, event: GroupMessageEvent) -> None:
-    text = event.message.extract_plain_text().strip()
+async def handle_manage_collection(event: QQMessageEvent) -> None:
+    text = _text_of(event)
     collection_name = parse_collection_name_from_command(text, "集合 ")
 
     if not collection_name:
@@ -509,9 +424,11 @@ async def handle_manage_collection(bot: Bot, event: GroupMessageEvent) -> None:
         await manage_collection_matcher.finish(error_msg)
         return
 
-    group_id = str(event.group_id)
-    user_ids = extract_all_at_qq(event.message)
+    group_id = get_group_id(event)
+    if group_id is None:
+        return
 
+    user_ids = extract_all_at_qq(event.get_message())
     if not user_ids:
         await manage_collection_matcher.finish("请@要添加到集合的成员")
         return
@@ -537,8 +454,11 @@ async def handle_manage_collection(bot: Bot, event: GroupMessageEvent) -> None:
         await manage_collection_matcher.finish(f"这些成员已在集合「{collection_name}」中")
         return
 
-    member_names = await get_member_names(bot, event.group_id, added)
-    names_str = "、".join(member_names.values())
+    # 插入之后再记名：记名是 UPDATE，行还不存在时命中不到
+    await _remember_mentioned_names(group_id, event, user_ids)
+
+    member_names = await fetch_user_names(group_id, added)
+    names_str = "、".join(member_names.get(uid, "未知成员") for uid in added)
 
     if is_new_collection:
         reply = f"已创建集合「{collection_name}」，添加了 {len(added)} 人: {names_str}"
@@ -552,31 +472,37 @@ async def handle_manage_collection(bot: Bot, event: GroupMessageEvent) -> None:
 
 
 @view_collection_matcher.handle()
-async def handle_view_collection(bot: Bot, event: GroupMessageEvent) -> None:
-    text = event.message.extract_plain_text().strip()
+async def handle_view_collection(event: QQMessageEvent) -> None:
+    text = _text_of(event)
     collection_name = parse_collection_name_from_command(text, "集合 ")
 
     if not collection_name:
         await view_collection_matcher.finish("请指定集合名")
         return
 
-    group_id = str(event.group_id)
+    group_id = get_group_id(event)
+    if group_id is None:
+        return
+
     members = await fetch_collection_members(group_id, collection_name)
 
     if not members:
         await view_collection_matcher.finish(f"集合「{collection_name}」不存在")
         return
 
-    member_names = await get_member_names(bot, event.group_id, members)
-    names_str = "、".join(member_names.values())
+    member_names = await fetch_user_names(group_id, members)
+    names_str = "、".join(member_names.get(uid, "未知成员") for uid in members)
     await view_collection_matcher.finish(
         f"集合「{collection_name}」共 {len(members)} 人: {names_str}"
     )
 
 
 @list_collections_matcher.handle()
-async def handle_list_collections(bot: Bot, event: GroupMessageEvent) -> None:
-    group_id = str(event.group_id)
+async def handle_list_collections(event: QQMessageEvent) -> None:
+    group_id = get_group_id(event)
+    if group_id is None:
+        return
+
     collections = await fetch_all_collections_summary(group_id)
 
     if not collections:
@@ -591,17 +517,19 @@ async def handle_list_collections(bot: Bot, event: GroupMessageEvent) -> None:
 
 
 @remove_from_collection_matcher.handle()
-async def handle_remove_from_collection(bot: Bot, event: GroupMessageEvent) -> None:
-    text = event.message.extract_plain_text().strip()
+async def handle_remove_from_collection(event: QQMessageEvent) -> None:
+    text = _text_of(event)
     collection_name = parse_collection_name_from_command(text, "移除集合 ")
 
     if not collection_name:
         await remove_from_collection_matcher.finish("请指定集合名")
         return
 
-    group_id = str(event.group_id)
-    user_ids = extract_all_at_qq(event.message)
+    group_id = get_group_id(event)
+    if group_id is None:
+        return
 
+    user_ids = extract_all_at_qq(event.get_message())
     if not user_ids:
         await remove_from_collection_matcher.finish("请@要移除的成员")
         return
@@ -616,8 +544,8 @@ async def handle_remove_from_collection(bot: Bot, event: GroupMessageEvent) -> N
     )
 
     if removed:
-        member_names = await get_member_names(bot, event.group_id, removed)
-        names_str = "、".join(member_names.values())
+        member_names = await fetch_user_names(group_id, removed)
+        names_str = "、".join(member_names.get(uid, "未知成员") for uid in removed)
         reply = f"已从集合「{collection_name}」移除: {names_str}"
         if collection_deleted:
             reply += f"\n集合「{collection_name}」已无成员，已自动删除"
@@ -629,15 +557,18 @@ async def handle_remove_from_collection(bot: Bot, event: GroupMessageEvent) -> N
 
 
 @delete_collection_matcher.handle()
-async def handle_delete_collection(bot: Bot, event: GroupMessageEvent) -> None:
-    text = event.message.extract_plain_text().strip()
+async def handle_delete_collection(event: QQMessageEvent) -> None:
+    text = _text_of(event)
     collection_name = parse_collection_name_from_command(text, "删除集合 ")
 
     if not collection_name:
         await delete_collection_matcher.finish("请指定集合名")
         return
 
-    group_id = str(event.group_id)
+    group_id = get_group_id(event)
+    if group_id is None:
+        return
+
     deleted_members = await delete_collection(group_id, collection_name)
 
     if deleted_members:

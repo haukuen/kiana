@@ -15,8 +15,12 @@ def pytest_configure(config: pytest.Config) -> None:
     for suffix in ("", "-shm", "-wal"):
         Path(f"{TEST_DB_PATH}{suffix}").unlink(missing_ok=True)
 
+    # 只读 .env.prod 模板，不读真实 .env：避免测试进程拿到带真实 secret 的 QQ_BOTS，
+    # 也避免适配器因为「配置了 websocket bot」而要求驱动支持 websocket 客户端。
+    # 与线上一致，测试驱动同样带上 ~httpx + ~websockets（QQ 适配器的硬性要求）。
     config.stash[NONEBOT_INIT_KWARGS] = {
-        "driver": "~fastapi",
+        "driver": "~fastapi+~httpx+~websockets",
+        "_env_file": [str(Path(__file__).resolve().parent.parent / ".env.prod")],
     }
 
     config.addinivalue_line(
@@ -45,34 +49,22 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 @pytest.fixture(scope="session", autouse=True)
 async def load_plugins(_nonebot_init: None):
     """在 NoneBot 初始化后自动加载插件"""
-    from nonebot import load_plugin
+    from nonebot import get_driver, load_plugin
+    from nonebot.adapters.qq import Adapter as QQAdapter
+
+    get_driver().register_adapter(QQAdapter)
 
     # 先加载前置插件，供协议测试和消费者使用。
     load_plugin("src.plugins.ai_provider")
     load_plugin("src.plugins.fund")
     load_plugin("src.plugins.gold")
-    load_plugin("src.plugins.message_archive")
-    load_plugin("src.plugins.chat_forward")
-    load_plugin("src.plugins.a_share_sentiment")
+    load_plugin("src.plugins.qqq")
+    load_plugin("src.plugins.doubili")
     load_plugin("src.plugins.un_nickname")
-    load_plugin("src.plugins.word_pulse")
-    load_plugin("src.plugins.gift")
 
-    from src.plugins.message_archive.db import ensure_schema
-    from src.plugins.un_nickname.db import (
-        ensure_schema as ensure_un_nickname_schema,
-    )
+    from src.plugins.un_nickname.db import ensure_schema as ensure_un_nickname_schema
 
-    ensure_schema()
     ensure_un_nickname_schema()
-
-
-@pytest.fixture(autouse=True)
-def reset_global_mute_cache() -> None:
-    """每个用例前重置全局禁言缓存，避免用例间状态污染。"""
-    from src import plugins as global_plugins
-
-    global_plugins._mute_cache.clear()
 
 
 DEFAULT_AI_BASE_URL = "https://example.com/v1"
@@ -105,59 +97,26 @@ def reset_ai_endpoint() -> None:
     reset_auto_cache()
 
 
-@pytest.fixture(autouse=True)
-def reset_chat_forward_cooldown() -> None:
-    """每个用例前重置打包消息冷却状态。"""
-    from src.plugins.chat_forward import cooldown_dict
-
-    cooldown_dict.clear()
-
-
-@pytest.fixture(autouse=True)
-def reset_a_share_sentiment_state() -> None:
-    """每个用例前重置 A 股情绪插件状态。"""
-    from src.plugins.a_share_sentiment import cooldown_dict, result_cache
-
-    cooldown_dict.clear()
-    result_cache.clear()
-
-
-@pytest.fixture(autouse=True)
-def reset_gift_state() -> None:
-    """每个用例前重置随机礼物插件的进程内状态。"""
-    from src.plugins.gift import reset_state
-
-    reset_state()
-
-
 @pytest_asyncio.fixture(autouse=True)
-async def reset_message_archive_table() -> None:
-    """每个用例前清空消息归档表。"""
-    from src.plugins.message_archive.db import ensure_schema
-    from src.plugins.un_nickname.db import (
-        ensure_schema as ensure_un_nickname_schema,
-    )
+async def reset_nickname_tables() -> None:
+    """每个用例前清空昵称插件的表和缓存。"""
+    from src.plugins.un_nickname.cache import _collection_cache, _nickname_cache
+    from src.plugins.un_nickname.db import ensure_schema as ensure_un_nickname_schema
     from src.storage import get_db
 
-    ensure_schema()
     ensure_un_nickname_schema()
-    await get_db().execute("DELETE FROM message_archive")
-    await get_db().execute("DELETE FROM message_archive_image")
+    _nickname_cache.clear()
+    _collection_cache.clear()
     await get_db().execute("DELETE FROM nicknames")
     await get_db().execute("DELETE FROM nickname_collections")
 
 
-@pytest_asyncio.fixture(autouse=True)
-async def reset_word_pulse_tables() -> None:
-    """每个用例前清空 word_pulse 表。"""
-    from src.plugins.word_pulse.db import ensure_schema
-    from src.storage import get_db
+@pytest.fixture(autouse=True)
+def reset_qqq_cooldown() -> None:
+    """每个用例前重置 QQQ 插件的冷却状态。"""
+    from src.plugins.qqq import cooldown_manager
 
-    ensure_schema()
-    await get_db().execute("DELETE FROM word_pulse_bucket")
-    await get_db().execute("DELETE FROM word_pulse_charset")
-    await get_db().execute("DELETE FROM word_pulse_cluster")
-    await get_db().execute("DELETE FROM word_pulse_theme")
+    cooldown_manager._last_call.clear()
 
 
 @pytest_asyncio.fixture
