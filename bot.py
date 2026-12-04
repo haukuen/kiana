@@ -3,6 +3,7 @@ import sys
 import nonebot
 from nonebot import logger
 from nonebot.adapters.onebot.v11 import Adapter as ONEBOT_V11Adapter
+from nonebot.adapters.qq import Adapter as QQAdapter
 from nonebot.log import default_filter, default_format, logger_id
 
 from src.storage import get_db
@@ -62,6 +63,9 @@ nonebot.init()
 
 driver = nonebot.get_driver()
 driver.register_adapter(ONEBOT_V11Adapter)
+# QQ 官方机器人适配器（NoneBot 2.5 的 load_from_toml 不读 adapters 键，需手动注册）。
+# 未配置 QQ_BOTS 时只注册不连接，不影响 OneBot。
+driver.register_adapter(QQAdapter)
 
 nonebot.load_from_toml("pyproject.toml")
 

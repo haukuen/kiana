@@ -1,8 +1,10 @@
 from collections.abc import Callable
 from typing import Any, Literal
 
-from nonebot.adapters.onebot.v11 import Event, GroupMessageEvent
+from nonebot.adapters import Event
 from pydantic import BaseModel, Field
+
+from .adapter_compat import get_group_id
 
 
 class GroupPermissionMixin(BaseModel):
@@ -47,11 +49,9 @@ def check_group_permission(
         return False
 
     # 私聊消息始终启用
-    if not isinstance(event, GroupMessageEvent):
+    group_id = get_group_id(event)
+    if group_id is None:
         return True
-
-    # 获取群号
-    group_id = str(event.group_id)
 
     # 根据模式判断
     if group_mode == "all":

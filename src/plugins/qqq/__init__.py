@@ -4,10 +4,11 @@ import time
 from dataclasses import dataclass
 
 import httpx
-from nonebot import get_plugin_config, logger, on_fullmatch
-from nonebot.adapters.onebot.v11 import GroupMessageEvent, PrivateMessageEvent
+from nonebot import get_plugin_config, logger, on_message
 from nonebot.plugin import PluginMetadata
+from nonebot.rule import Rule
 
+from ..adapter_compat import AnyMessageEvent, fullmatch_rule, get_group_id
 from ..group_permission import create_sub_feature_rule
 from .config import Config
 
@@ -31,7 +32,13 @@ is_qqq_query_enabled = create_sub_feature_rule(
     prefix="qqq_",
 )
 
-qqq = on_fullmatch("qqq", rule=is_qqq_query_enabled, ignorecase=True, priority=5, block=True)
+# 不用 on_fullmatch：QQ 官方适配器下 @机器人 再发命令，纯文本是带前导空格的 " qqq"，
+# NoneBot 的 FullmatchRule 是精确相等会失配。fullmatch_rule 会先 strip。
+qqq = on_message(
+    rule=Rule(is_qqq_query_enabled, fullmatch_rule("qqq", ignorecase=True)),
+    priority=5,
+    block=True,
+)
 
 
 @dataclass
@@ -56,13 +63,14 @@ class CooldownManager:
     """群聊查询冷却"""
 
     def __init__(self) -> None:
-        self._last_call: dict[int, float] = {}
+        # 键是群标识字符串：OneBot 下为数字群号，QQ 官方下为 32 位 openid
+        self._last_call: dict[str, float] = {}
 
-    def remaining(self, group_id: int, cooldown_time: int) -> int:
+    def remaining(self, group_id: str, cooldown_time: int) -> int:
         last_call = self._last_call.get(group_id, 0)
         return max(0, int(last_call + cooldown_time - time.time()))
 
-    def update(self, group_id: int) -> None:
+    def update(self, group_id: str) -> None:
         self._last_call[group_id] = time.time()
 
 
@@ -108,25 +116,18 @@ async def fetch_qqq_quote() -> QQQQuote | None:
 
 
 @qqq.handle()
-async def handle_group_qqq_query(event: GroupMessageEvent) -> None:
-    """群聊查询（带冷却）"""
-    remaining_time = cooldown_manager.remaining(event.group_id, config.qqq_cooldown_time)
-    if remaining_time > 0:
-        await qqq.finish(f"冷却中，请等待 {remaining_time} 秒后再试")
+async def handle_qqq_query(event: AnyMessageEvent) -> None:
+    """查询行情；群聊带冷却，私聊不限。"""
+    group_id = get_group_id(event)
+    if group_id is not None:
+        remaining_time = cooldown_manager.remaining(group_id, config.qqq_cooldown_time)
+        if remaining_time > 0:
+            await qqq.finish(f"冷却中，请等待 {remaining_time} 秒后再试")
 
     quote = await fetch_qqq_quote()
     if quote is None:
         await qqq.finish("获取 QQQ 行情失败，请稍后重试")
 
-    cooldown_manager.update(event.group_id)
-    await qqq.finish(quote.format_message())
-
-
-@qqq.handle()
-async def handle_private_qqq_query(event: PrivateMessageEvent) -> None:
-    """私聊查询"""
-    quote = await fetch_qqq_quote()
-    if quote is None:
-        await qqq.finish("获取 QQQ 行情失败，请稍后重试")
-
+    if group_id is not None:
+        cooldown_manager.update(group_id)
     await qqq.finish(quote.format_message())

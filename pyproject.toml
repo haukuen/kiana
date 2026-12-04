@@ -6,9 +6,11 @@ readme = "README.md"
 requires-python = ">=3.13, <3.14"
 dependencies = [
     "nonebot-adapter-onebot>=2.4.3",
+    "nonebot-adapter-qq>=1.7.2",
     "nonebot2[fastapi,httpx,websockets]>=2.2.1",
     "langid>=1.1.6",
     "httpx>=0.27.2",
+    "python-socks[asyncio]>=2.8.0",
     "nonebot-plugin-alconna>=0.53.1",
     "nonebot-plugin-apscheduler>=0.5.0",
     "nonebot-plugin-withdraw>=0.4.0",
@@ -24,7 +26,11 @@ dependencies = [
 adapters = [
     { name = "OneBot V11", module_name = "nonebot.adapters.onebot.v11" },
 ]
-plugins = ["nonebot_plugin_withdraw"]
+# nonebot_plugin_alconna 必须排在前面：gift 插件在顶层 import 了它，
+# 若 gift 先于它被加载，alconna 会被“提前 import”，之后 withdraw 去 require 时抛
+# "Module nonebot_plugin_alconna is not loaded as a plugin"。插件加载顺序不确定，
+# 不显式声明的话约半数启动会失败。
+plugins = ["nonebot_plugin_alconna", "nonebot_plugin_withdraw"]
 plugin_dirs = ["src/plugins"]
 builtin_plugins = []
 
