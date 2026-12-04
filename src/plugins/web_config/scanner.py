@@ -357,9 +357,7 @@ def scan_plugin(plugin_dir: Path) -> PluginSchema | None:
     field_schemas: list[FieldSchema] = []
     for key, field_info in config_cls.model_fields.items():
         try:
-            field_schemas.append(
-                _introspect_field(key, field_info, inline_comments.get(key))
-            )
+            field_schemas.append(_introspect_field(key, field_info, inline_comments.get(key)))
         except Exception:
             logger.exception("内省插件 %s 的字段 %s 失败,跳过该字段", plugin_name, key)
 

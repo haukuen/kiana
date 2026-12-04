@@ -4,7 +4,7 @@ from typing import Any, Literal
 from nonebot.adapters import Event
 from pydantic import BaseModel, Field
 
-from .adapter_compat import get_group_id
+from .qq_helpers import get_group_id
 
 
 class GroupPermissionMixin(BaseModel):

@@ -26,7 +26,7 @@ class Config(BaseModel):
 
     # 数据获取配置
     fund_history_days: int = Field(default=30, ge=1, le=365, description="获取历史数据天数")
-    fund_display_recent_days: int = Field(default=7, ge=1, le=30, description="显示最近天数")
+    fund_display_recent_days: int = Field(default=5, ge=1, le=30, description="显示最近天数")
 
     # 缓存配置
     fund_cache_ttl_minutes: int = Field(default=5, ge=1, le=60, description="缓存有效期（分钟）")
@@ -38,6 +38,9 @@ class Config(BaseModel):
     fund_enable_stocks: bool = Field(default=True, description="是否启用股票查询")
     fund_enable_off_market: bool = Field(default=True, description="是否启用场外基金查询")
     fund_enable_index: bool = Field(default=True, description="是否启用指数查询")
+    # 场外基金的十大重仓股。默认关闭：QQ 官方没有折叠/合并转发，带上这 10 行回复太长。
+    # 关闭时连持仓接口都不请求。想恢复在 .env 里设 fund_enable_holdings=true。
+    fund_enable_holdings: bool = Field(default=False, description="是否在基金回复里附带十大重仓股")
 
     # 数据源配置
     fund_enable_data_source_fallback: bool = Field(

@@ -1,7 +1,7 @@
 import re
 
 from nonebot import get_plugin_config
-from nonebot.adapters.onebot.v11 import Bot, Message
+from nonebot.adapters.qq import Message
 
 from .config import Config
 
@@ -26,9 +26,31 @@ VALID_NICKNAME_PATTERN = re.compile(rf"^[{NAME_CHARS}]+$")
 # 名字后不能再跟名字字符（避免贪婪吞掉后续中文，也兼容中文标点/句尾）。
 AT_NICKNAME_PATTERN = re.compile(rf"\bat ?([{NAME_CHARS}]+)(?![{NAME_CHARS}])")
 
-# 单个合并转发节点内容的最大字符数。QQ 单条文本消息上限约 4500 字节，
-# 汉字 UTF-8 占 3 字节（约 1500 字符），取 1000 留出余量。
-FORWARD_NODE_MAX_CHARS = 1000
+# QQ 官方单条文本消息有长度上限，昵称列表过长时分多条发送。
+# 取 1000 字符留出余量。
+MESSAGE_MAX_CHARS = 1000
+
+_MARKDOWN_SYNTAX_CHARS = re.compile(r"([*_`#>\[\]~\\])")
+
+
+def escape_markdown(text: str) -> str:
+    """转义用户原文里会被 Markdown 当成语法的字符。
+
+    替换消息是一条 Markdown（@ 成员只能放在 Markdown 里），而原话是用户随便打的字，
+    ``*`` ``_`` ``[`` 这类字符不转义就会被吃掉。只转义真正的语法字符——
+    ``+`` ``-`` ``.`` ``(`` 这些本来就不是语法，转义它们反而会多显示一个反斜杠。
+    """
+    return _MARKDOWN_SYNTAX_CHARS.sub(r"\\\1", text)
+
+
+def at_tag(openid: str) -> str:
+    """生成 @ 指定群成员的 Markdown 标签。
+
+    QQ 官方机器人 @ 指定成员**只有这一种写法**（2026-12 真机验证）：
+    必须放在 Markdown 消息里（``msg_type=2``），用 ``<qqbot-at-user id="..." />``，
+    id 填该成员的 member_openid，标签后面要跟文字。纯文本里不行，``<@openid>`` 写法也不行。
+    """
+    return f'<qqbot-at-user id="{openid}" />'
 
 
 def is_valid_nickname(nickname: str) -> bool:
@@ -59,12 +81,15 @@ def validate_collection_name(name: str) -> str | None:
 
 
 def extract_at_qq_from_message(msg: Message) -> str | None:
-    """从消息中提取第一个 @目标的 QQ 号"""
-    return next((seg.data.get("qq") for seg in msg if seg.type == "at"), None)
+    """从消息中提取第一个 @目标的 openid"""
+    return next(
+        (seg.data.get("user_id") for seg in msg if seg.type == "mention_user"),
+        None,
+    )
 
 
 def extract_at_qq_and_nickname(msg: Message) -> tuple[str | None, str | None]:
-    """从消息中提取 @目标的 QQ 号和昵称"""
+    """从消息中提取 @目标的 openid 和昵称"""
     at_qq = extract_at_qq_from_message(msg)
 
     if not at_qq:
@@ -80,8 +105,12 @@ def extract_at_qq_and_nickname(msg: Message) -> tuple[str | None, str | None]:
 
 
 def extract_all_at_qq(msg: Message) -> list[str]:
-    """从消息中提取所有 @目标的 QQ 号"""
-    result = [str(seg.data.get("qq")) for seg in msg if seg.type == "at" and seg.data.get("qq")]
+    """从消息中提取所有 @目标的 openid（去重，保持出现顺序）"""
+    result = [
+        str(seg.data["user_id"])
+        for seg in msg
+        if seg.type == "mention_user" and seg.data.get("user_id")
+    ]
     return list(dict.fromkeys(result))
 
 
@@ -92,6 +121,7 @@ def parse_delete_command(text: str) -> list[str] | None:
         return None
 
     nickname_part = command_match.group(2).strip()
+    # 清掉残留的「@数字」；纯文本里不带 mention 段，这里只是兜底
     nickname_part = re.sub(r"@\d+", "", nickname_part).strip()
 
     if not nickname_part:
@@ -110,7 +140,7 @@ def parse_collection_name_from_command(text: str, prefix: str) -> str | None:
 
 
 def split_nickname_list(
-    nicknames: list[str], max_chars: int = FORWARD_NODE_MAX_CHARS
+    nicknames: list[str], max_chars: int = MESSAGE_MAX_CHARS
 ) -> list[list[str]]:
     """将昵称列表按累计长度切分为多段
 
@@ -147,15 +177,3 @@ def build_delete_reply(success: list[str], not_found: list[str]) -> str:
         reply.append(f"以下昵称不存在：{' '.join(not_found)}")
 
     return "\n".join(reply) if reply else "未删除任何昵称"
-
-
-async def get_member_names(bot: Bot, group_id: int, user_ids: list[str]) -> dict[str, str]:
-    """批量获取成员昵称"""
-    names: dict[str, str] = {}
-    for uid in user_ids:
-        try:
-            info = await bot.get_group_member_info(group_id=group_id, user_id=int(uid))
-            names[uid] = info.get("card") or info.get("nickname") or uid
-        except Exception:
-            names[uid] = uid
-    return names

@@ -8,21 +8,19 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import httpx
-import matplotlib.pyplot as plt
-from nonebot import get_driver, get_plugin_config, logger, on_fullmatch, on_regex, require
-from nonebot.adapters.onebot.v11 import (
-    Bot,
-    Event,
-    GroupMessageEvent,
-    MessageSegment,
-    PrivateMessageEvent,
-)
+from matplotlib import style
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from nonebot import get_driver, get_plugin_config, logger, on_message, require
+from nonebot.adapters.qq import MessageSegment, QQMessageEvent
 from nonebot.params import RegexGroup
 from nonebot.plugin import PluginMetadata
+from nonebot.rule import Rule
 
 from src.storage import get_db
 
 from ..group_permission import create_sub_feature_rule
+from ..qq_helpers import fullmatch_rule, get_group_id, regex_rule
 from .config import Config
 
 __plugin_meta__ = PluginMetadata(
@@ -58,10 +56,13 @@ is_chart_enabled = create_sub_feature_rule(
 
 # ==================== 事件响应器 ====================
 
-gold = on_fullmatch("金价", rule=is_price_query_enabled)
-gold_chart = on_regex(
-    r"^(金价走势|金价趋势|黄金走势|黄金趋势|金价图|黄金图)\s*(.*)$",
-    rule=is_chart_enabled,
+# 不用 on_fullmatch / on_regex：@机器人 放在末尾时纯文本带尾随空格，自带规则不 strip 会失配。
+gold = on_message(rule=Rule(is_price_query_enabled, fullmatch_rule("金价")))
+gold_chart = on_message(
+    rule=Rule(
+        is_chart_enabled,
+        regex_rule(r"^(金价走势|金价趋势|黄金走势|黄金趋势|金价图|黄金图)\s*(.*)$"),
+    ),
     priority=5,
     block=True,
 )
@@ -81,7 +82,8 @@ class CooldownManager:
             cleanup_interval: 清理检查间隔（秒），默认1小时
             max_age: 冷却记录最大保留时间（秒），默认24小时
         """
-        self._data: dict[int, float] = {}  # group_id -> last_call_time
+        # 键是群标识字符串（QQ 官方下为 32 位 openid）
+        self._data: dict[str, float] = {}  # group_id -> last_call_time
         self._cleanup_interval = cleanup_interval
         self._max_age = max_age
         self._last_cleanup = time.time()
@@ -102,11 +104,11 @@ class CooldownManager:
 
         self._last_cleanup = current_time
 
-    def get_remaining_cooldown(self, group_id: int, cooldown_time: int) -> int:
+    def get_remaining_cooldown(self, group_id: str, cooldown_time: int) -> int:
         """获取剩余冷却时间
 
         Args:
-            group_id: 群组ID
+            group_id: 群标识
             cooldown_time: 冷却时间（秒）
 
         Returns:
@@ -118,7 +120,7 @@ class CooldownManager:
         remaining = int(last_call + cooldown_time - current_time)
         return max(0, remaining)
 
-    def update(self, group_id: int) -> None:
+    def update(self, group_id: str) -> None:
         """更新群组的最后调用时间"""
         self._data[group_id] = time.time()
 
@@ -323,87 +325,76 @@ def _select_chart_ticks(
 
 
 def generate_chart(window_seconds: int | None = None) -> bytes:
-    """生成金价走势图"""
-    fig = None
-    try:
-        plt.style.use("bmh")
-        fig = plt.figure(figsize=(12, 6))
+    """生成金价走势图
 
-        effective_window = (
-            CHART_WINDOW_SECONDS
-            if window_seconds is None
-            else max(MIN_WINDOW_SECONDS, window_seconds)
-        )
-        cutoff = time.time() - effective_window
-        window_data = [(t, p) for t, p in price_history if t >= cutoff]
-        if len(window_data) < 2:
-            window_data = list(price_history)
+    在后台线程里执行，所以不能用 ``pyplot``：它的全局状态机不是线程安全的，
+    而且默认后端可能是 TkAgg 这类 GUI 后端，在没有显示器 / 非主线程下会出错。
+    这里用面向对象的 ``Figure`` + ``FigureCanvasAgg``，不依赖全局状态，也不弹窗。
+    """
+    effective_window = (
+        CHART_WINDOW_SECONDS if window_seconds is None else max(MIN_WINDOW_SECONDS, window_seconds)
+    )
+    cutoff = time.time() - effective_window
+    window_data = [(t, p) for t, p in price_history if t >= cutoff]
+    if len(window_data) < 2:
+        window_data = list(price_history)
 
-        # 按交易时段聚类
-        segments = _cluster_segments(window_data, gap_threshold=1800)
+    # 按交易时段聚类
+    segments = _cluster_segments(window_data, gap_threshold=1800)
 
-        # 展平为连续 x 轴
-        xs: list[int] = []
-        ys: list[float] = []
-        x = 0
-        for seg in segments:
-            seg_xs = list(range(x, x + len(seg)))
-            seg_ys = [p for _, p in seg]
-            xs.extend(seg_xs)
-            ys.extend(seg_ys)
+    # 展平为连续 x 轴
+    xs: list[int] = []
+    ys: list[float] = []
+    x = 0
+    for seg in segments:
+        seg_xs = list(range(x, x + len(seg)))
+        seg_ys = [p for _, p in seg]
+        xs.extend(seg_xs)
+        ys.extend(seg_ys)
 
-            x += len(seg)
+        x += len(seg)
 
-        plt.plot(xs, ys)
-        axis = plt.gca()
-        tick_positions, tick_labels = _select_chart_ticks(xs, segments, effective_window)
+    tick_positions, tick_labels = _select_chart_ticks(xs, segments, effective_window)
+
+    # style.context 只在本块内应用样式表，不污染全局 rcParams
+    with style.context("bmh"):
+        fig = Figure(figsize=(12, 6))
+        FigureCanvasAgg(fig)
+        axis = fig.add_subplot(111)
+        axis.plot(xs, ys)
         axis.set_xticks(tick_positions)
         axis.set_xticklabels(tick_labels, rotation=30, ha="right")
         axis.grid(False, axis="x")
         axis.grid(True, axis="y")
+        fig.subplots_adjust(bottom=0.2)
 
         buf = io.BytesIO()
-        plt.savefig(buf, format="PNG")
-        buf.seek(0)
-        return buf.getvalue()
-    finally:
-        if fig is not None:
-            plt.close(fig)
+        fig.savefig(buf, format="PNG")
+    return buf.getvalue()
 
 
-# 群聊处理器（带冷却）
+# 群聊带冷却，私聊不限
 @gold.handle()
-async def handle_group_gold_query(bot: Bot, event: GroupMessageEvent) -> None:
-    """处理群聊金价查询（带冷却机制）"""
-    group_id = event.group_id  # 类型安全：GroupMessageEvent 一定有 group_id
+async def handle_gold_query(event: QQMessageEvent) -> None:
+    """处理金价查询（群聊带冷却，私聊不限）"""
+    group_id = get_group_id(event)
 
-    # 检查是否在冷却时间内
-    remaining_time = cooldown_manager.get_remaining_cooldown(group_id, config.cooldown_time)
-    if remaining_time > 0:
-        await gold.finish(f"冷却中，请等待 {remaining_time} 秒后再试")
+    if group_id is not None:
+        remaining_time = cooldown_manager.get_remaining_cooldown(group_id, config.cooldown_time)
+        if remaining_time > 0:
+            await gold.finish(f"冷却中，请等待 {remaining_time} 秒后再试")
 
     price = await fetch_gold_price()
     if price is not None:
-        # 更新冷却时间
-        cooldown_manager.update(group_id)
-        await gold.finish(f"{price}")
-    else:
-        await gold.finish("获取金价失败")
-
-
-# 私聊处理器（无冷却）
-@gold.handle()
-async def handle_private_gold_query(bot: Bot, event: PrivateMessageEvent) -> None:
-    """处理私聊金价查询（无冷却限制）"""
-    price = await fetch_gold_price()
-    if price is not None:
+        if group_id is not None:
+            cooldown_manager.update(group_id)
         await gold.finish(f"{price}")
     else:
         await gold.finish("获取金价失败")
 
 
 @gold_chart.handle()
-async def _(bot: Bot, event: Event, matches: tuple[str, str] = RegexGroup()):
+async def handle_gold_chart(event: QQMessageEvent, matches: tuple[str, str] = RegexGroup()) -> None:
     """处理金价走势图请求"""
     if len(price_history) < 2:
         await gold_chart.finish("数据收集中，请稍后再试")
@@ -422,7 +413,8 @@ async def _(bot: Bot, event: Event, matches: tuple[str, str] = RegexGroup()):
     try:
         loop = asyncio.get_running_loop()
         image_data = await loop.run_in_executor(_chart_executor, generate_chart, custom_window)
-        await gold_chart.send(MessageSegment.image(image_data))
+        # QQ 官方的 image() 只接受 URL，本地 PNG 要用 file_image() 走上传接口
+        await gold_chart.send(MessageSegment.file_image(image_data))
     except Exception as e:
         logger.error(f"生成金价走势图失败: {e}", exc_info=True)
         await gold_chart.send(get_gold_chart_failure_message())

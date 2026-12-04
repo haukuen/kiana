@@ -4,13 +4,12 @@ import json
 
 import httpx
 import websockets
-from nonebot import get_bot, get_driver, get_plugin_config, logger, on_command
-from nonebot.adapters.onebot.v11 import Bot
+from nonebot import get_bots, get_driver, get_plugin_config, logger, on_command
+from nonebot.adapters.qq import Bot
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 from websockets.exceptions import InvalidStatus, InvalidURI
 
-from ..forward_utils import create_forward_node
 from .config import Config
 
 __plugin_meta__ = PluginMetadata(
@@ -25,7 +24,13 @@ driver = get_driver()
 
 _state: dict[str, asyncio.Task | None] = {"ws_task": None}
 
-MAX_DIRECT_MSG_LENGTH = 300
+
+def _get_qq_bot() -> Bot | None:
+    """取 QQ 官方适配器的 Bot 实例（已连接的任意一个）。"""
+    for bot in get_bots().values():
+        if isinstance(bot, Bot):
+            return bot
+    return None
 
 
 def _build_ws_url() -> str:
@@ -46,53 +51,28 @@ def _format_message(data: dict) -> str:
     return message
 
 
-async def _send_direct(bot: Bot, text: str, users: list[str], groups: list[str]) -> None:
-    for user_id in users:
-        try:
-            await bot.send_private_msg(user_id=int(user_id), message=text)
-        except Exception as e:
-            logger.error(f"[Gotify] 转发到用户 {user_id} 失败: {e}")
-
-    for group_id in groups:
-        try:
-            await bot.send_group_msg(group_id=int(group_id), message=text)
-        except Exception as e:
-            logger.error(f"[Gotify] 转发到群 {group_id} 失败: {e}")
-
-
-async def _send_forward(bot: Bot, text: str, users: list[str], groups: list[str]) -> None:
-    forward_nodes = [create_forward_node(bot, text)]
-
-    for user_id in users:
-        try:
-            await bot.call_api(
-                "send_private_forward_msg", user_id=int(user_id), messages=forward_nodes
-            )
-        except Exception as e:
-            logger.error(f"[Gotify] 合并转发到用户 {user_id} 失败: {e}")
-
-    for group_id in groups:
-        try:
-            await bot.call_api(
-                "send_group_forward_msg", group_id=int(group_id), messages=forward_nodes
-            )
-        except Exception as e:
-            logger.error(f"[Gotify] 合并转发到群 {group_id} 失败: {e}")
-
-
 async def _send_to_targets(text: str, users: list[str], groups: list[str]) -> None:
-    try:
-        bot = get_bot()
-    except ValueError:
-        logger.warning("[Gotify] 没有可用的 Bot 实例，跳过转发")
+    """把消息主动推给配置的用户 / 群。
+
+    QQ 官方的主动消息不带 msg_id，属于「主动推送」：用户或群主可以在客户端关掉，
+    关掉后一律发送失败（错误码 40034105 / 40054013），这里只记日志。
+    """
+    bot = _get_qq_bot()
+    if bot is None:
+        logger.warning("[Gotify] 没有已连接的 QQ Bot 实例，跳过转发")
         return
 
-    assert isinstance(bot, Bot)
+    for openid in users:
+        try:
+            await bot.send_to_c2c(openid=openid, message=text)
+        except Exception as e:
+            logger.error(f"[Gotify] 转发到用户 {openid} 失败: {e}")
 
-    if len(text) <= MAX_DIRECT_MSG_LENGTH:
-        await _send_direct(bot, text, users, groups)
-    else:
-        await _send_forward(bot, text, users, groups)
+    for group_openid in groups:
+        try:
+            await bot.send_to_group(group_openid=group_openid, message=text)
+        except Exception as e:
+            logger.error(f"[Gotify] 转发到群 {group_openid} 失败: {e}")
 
 
 async def _forward_message(data: dict) -> None:

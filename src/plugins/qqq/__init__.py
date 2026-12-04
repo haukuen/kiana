@@ -5,11 +5,12 @@ from dataclasses import dataclass
 
 import httpx
 from nonebot import get_plugin_config, logger, on_message
+from nonebot.adapters.qq import QQMessageEvent
 from nonebot.plugin import PluginMetadata
 from nonebot.rule import Rule
 
-from ..adapter_compat import AnyMessageEvent, fullmatch_rule, get_group_id
 from ..group_permission import create_sub_feature_rule
+from ..qq_helpers import fullmatch_rule, get_group_id
 from .config import Config
 
 __plugin_meta__ = PluginMetadata(
@@ -32,8 +33,7 @@ is_qqq_query_enabled = create_sub_feature_rule(
     prefix="qqq_",
 )
 
-# 不用 on_fullmatch：QQ 官方适配器下 @机器人 再发命令，纯文本是带前导空格的 " qqq"，
-# NoneBot 的 FullmatchRule 是精确相等会失配。fullmatch_rule 会先 strip。
+# 不用 on_fullmatch：@机器人 放在末尾时纯文本是 "qqq "，FullmatchRule 不 strip 会失配。
 qqq = on_message(
     rule=Rule(is_qqq_query_enabled, fullmatch_rule("qqq", ignorecase=True)),
     priority=5,
@@ -63,7 +63,7 @@ class CooldownManager:
     """群聊查询冷却"""
 
     def __init__(self) -> None:
-        # 键是群标识字符串：OneBot 下为数字群号，QQ 官方下为 32 位 openid
+        # 键是群 openid
         self._last_call: dict[str, float] = {}
 
     def remaining(self, group_id: str, cooldown_time: int) -> int:
@@ -116,7 +116,7 @@ async def fetch_qqq_quote() -> QQQQuote | None:
 
 
 @qqq.handle()
-async def handle_qqq_query(event: AnyMessageEvent) -> None:
+async def handle_qqq_query(event: QQMessageEvent) -> None:
     """查询行情；群聊带冷却，私聊不限。"""
     group_id = get_group_id(event)
     if group_id is not None:

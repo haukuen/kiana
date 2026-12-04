@@ -1,157 +1,70 @@
+"""全局钩子函数 - 消息发送失败处理
+
+QQ 官方机器人没有「查询自己是否被禁言」的接口，所以这里只保留后处理钩子：
+Matcher 执行过程中的发送失败统一记录，不向上抛，避免影响其他 Matcher。
 """
-全局钩子函数 - 禁言状态检测与错误处理
-
-提供双层保护机制：
-1. run_preprocessor: 在Matcher执行前主动检测bot是否被禁言
-2. run_postprocessor: 在Matcher执行后捕获发送消息失败的错误
-
-这样可以在不修改任何插件代码的情况下，优雅地处理bot被禁言的情况。
-"""
-
-import time
 
 from nonebot import logger
-from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageEvent
-from nonebot.adapters.onebot.v11.exception import ActionFailed
-from nonebot.exception import IgnoredException
+from nonebot.adapters import Bot, Event
+from nonebot.adapters.qq.exception import ActionFailed, RateLimitException
 from nonebot.matcher import Matcher
-from nonebot.message import run_postprocessor, run_preprocessor
+from nonebot.message import run_postprocessor
 
-# 禁言状态缓存: {group_id: (check_timestamp, is_muted, mute_end_timestamp)}
-# 缓存有效期 60 秒，避免每条消息都调用 API
-_mute_cache: dict[int, tuple[float, bool, int]] = {}
-_CACHE_TTL = 60.0  # 缓存有效期（秒）
-
-
-def _skip_mute_check(event: MessageEvent) -> bool:
-    """判断是否应跳过禁言检查。"""
-    return not isinstance(event, GroupMessageEvent)
-
-
-def _check_cached_mute_status(group_id: int, current_time: float) -> bool:
-    """检查缓存禁言状态，返回是否可直接放行。"""
-    cached = _mute_cache.get(group_id)
-    if cached is None:
-        return False
-
-    cache_time, is_muted, mute_end_timestamp = cached
-    if current_time - cache_time >= _CACHE_TTL:
-        return False
-
-    if is_muted and mute_end_timestamp > current_time:
-        remaining_minutes = int((mute_end_timestamp - current_time) // 60)
-        logger.debug(
-            f"[缓存] 机器人在群 {group_id} 中被禁言，剩余 {remaining_minutes} 分钟，跳过消息处理"
-        )
-        raise IgnoredException("Bot is muted in this group (cached)")
-
-    return not is_muted
+# 官方错误码 → 可读原因。平台返回 HTTP 200 + 业务错误码，适配器把非 2xx 也归入 ActionFailed。
+# 未收录的码只记原始信息。
+_QQ_ERROR_HINTS: dict[int, str] = {
+    40034006: "消息内容违规",
+    40034105: "主动消息发送失败，用户或群主关闭了主动推送",
+    40034128: "被动回复超时或超出次数上限（60 分钟内，群聊 5 次 / 单聊 4 次）",
+    40054005: "消息被去重（相同 msg_id + msg_seq 重复发送）",
+    40054007: "消息长度超限",
+    40054010: "不允许发送 URL",
+    40054013: "用户拒收消息",
+    11253: "接口仅白名单机器人可用",
+}
 
 
-async def _refresh_mute_status(bot: Bot, group_id: int, current_time: float) -> None:
-    """查询并更新禁言状态缓存。"""
-    member_info = await bot.get_group_member_info(
-        group_id=group_id,
-        user_id=int(bot.self_id),
-        no_cache=True,
-    )
+def _describe_action_failed(exception: ActionFailed) -> str:
+    """把 ActionFailed 翻译成一行可读描述。"""
+    code = exception.code
+    message = exception.message
+    trace_id = exception.trace_id
+    hint = _QQ_ERROR_HINTS.get(code) if code is not None else None
 
-    shut_up_timestamp = member_info.get("shut_up_timestamp", 0)
-    is_muted = shut_up_timestamp > current_time
-    _mute_cache[group_id] = (current_time, is_muted, shut_up_timestamp)
-
-    if not is_muted:
-        return
-
-    remaining_seconds = shut_up_timestamp - current_time
-    remaining_minutes = int(remaining_seconds // 60)
-    logger.warning(
-        f"检测到机器人在群 {group_id} 中被禁言，剩余 {remaining_minutes} 分钟，跳过消息处理"
-    )
-    raise IgnoredException("Bot is muted in this group")
-
-
-@run_preprocessor
-async def check_bot_mute_status(bot: Bot, event: MessageEvent, matcher: Matcher) -> None:
-    """
-    预处理钩子：检查bot是否被禁言
-
-    在任何Matcher执行之前，检查bot在当前群组中是否被禁言。
-    如果被禁言，则抛出IgnoredException跳过后续处理。
-
-    使用内存缓存减少 API 调用频率，每群每 60 秒最多查询一次。
-
-    Args:
-        bot: Bot实例
-        event: 群消息事件
-        matcher: 当前Matcher
-
-    Raises:
-        IgnoredException: 当bot被禁言时，阻止Matcher继续执行
-    """
-    if _skip_mute_check(event):
-        return
-    assert isinstance(event, GroupMessageEvent)
-    group_id = event.group_id
-    current_time = time.time()
-
-    if _check_cached_mute_status(group_id, current_time):
-        return
-
-    try:
-        await _refresh_mute_status(bot, group_id, current_time)
-    except ActionFailed as e:
-        logger.warning(f"获取群成员信息失败 (群 {group_id}): {e}")
-    except IgnoredException:
-        raise
-    except Exception as e:
-        logger.error(f"检查禁言状态时发生未预期的错误: {e}", exc_info=True)
+    parts = [f"code={code}"]
+    if message:
+        parts.append(f"message={message}")
+    if hint:
+        parts.append(f"可能原因: {hint}")
+    if trace_id:
+        parts.append(f"trace_id={trace_id}")
+    return ", ".join(parts)
 
 
 @run_postprocessor
 async def handle_send_message_error(
     bot: Bot,
-    event: MessageEvent,
+    event: Event,
     matcher: Matcher,
     exception: Exception | None,
 ) -> None:
-    """
-    后处理钩子：捕获发送消息失败的错误
+    """后处理钩子：记录消息发送失败
 
-    作为第二层保护，捕获Matcher执行过程中发生的ActionFailed错误。
-    主要处理以下情况：
-    - bot在preprocessor检查后、发送消息前被禁言
-    - 其他权限相关的发送失败（retcode 1200, 120等）
-    - preprocessor检查失败但bot实际被禁言的情况
+    捕获 Matcher 执行过程中抛出的 QQ 适配器 ActionFailed（含限频）。
+    只记日志不重新抛出：发送失败时再发错误提示多半也会失败。
 
     Args:
-        bot: Bot实例
-        event: 消息事件
-        matcher: 当前Matcher
+        bot: Bot 实例
+        event: 触发事件
+        matcher: 当前 Matcher
         exception: 捕获的异常（如果有）
     """
-    # 只处理ActionFailed异常
     if not isinstance(exception, ActionFailed):
         return
 
-    # 检查是否为禁言/权限相关错误
-    # retcode 1200: 通用发送失败（通常是禁言）
-    # retcode 120: 权限不足
-    retcode = getattr(exception, "retcode", None)
-    if retcode not in (1200, 120):
+    if isinstance(exception, RateLimitException):
+        logger.warning(f"触发 QQ 接口限频 ({matcher}): {_describe_action_failed(exception)}")
         return
 
-    # 提取群组信息（如果是群消息）
-    group_info = ""
-    if isinstance(event, GroupMessageEvent):
-        group_info = f"群 {event.group_id}"
-
-    # 记录错误但不重新抛出，避免bot崩溃
-    logger.warning(
-        f"捕获到发送消息失败错误 (retcode={retcode}) {group_info} - 可能是机器人被禁言或权限不足"
-    )
-    logger.debug(f"错误详情: {exception}")
-
-    # 不重新抛出异常，让bot继续运行
-    # 注意：这里我们选择"吞掉"异常，因为在禁言状态下无法发送任何消息
-    # 包括错误提示消息也发送不出去
+    logger.warning(f"消息发送失败 ({matcher}) {_describe_action_failed(exception)}")
+    logger.debug(f"错误详情: {exception!r}")
