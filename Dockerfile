@@ -1,6 +1,6 @@
 FROM --platform=$BUILDPLATFORM python:3.13-slim
 
-COPY --from=ghcr.io/astral-sh/uv:0.8.5 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /uvx /bin/
 
 RUN apt-get update && \
     apt-get install -y ffmpeg && \
