@@ -5,20 +5,8 @@
 provider 一律**显式声明**（``protocol=auto`` 只是让本进程探测一次协议，不会猜
 provider 本身）。
 
-本模块必须**自包含**且**导入无副作用**，才能被 ``web_config`` 的扫描器按文件路径单独
-加载（见 ``web_config/scanner.py:_load_config_module``）：它用一个不在 ``sys.modules``
-里的合成模块名 exec 本文件，因此
-
-* 模块级相对 import 会直接 ModuleNotFoundError；
-* 模块级 ``get_plugin_config(Config)`` 会因为嵌套模型 ``ProviderConfig`` 在该命名空间
-  里解析不出来而抛 PydanticUserError（纯标量字段的 Config 侥幸不受影响）。
-
-两种情况都会让扫描器静默跳过本插件，配置项在管理界面里消失，所以配置实例改成
-惰性获取（``load_config()`` / 模块级 ``__getattr__``）。
-
-另外本文件**不能加 ``from __future__ import annotations``**：那会把注解变成字符串，
-而 ``dataclasses`` 解析 ``Target`` 的字符串注解时要查 ``sys.modules[cls.__module__]``，
-在我们这种不在 sys.modules 里的合成模块中直接 AttributeError。
+配置实例惰性获取（``load_config()`` / 模块级 ``__getattr__``），导入本模块不触发
+``get_plugin_config``。
 """
 
 from dataclasses import dataclass

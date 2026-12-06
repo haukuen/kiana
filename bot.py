@@ -5,6 +5,7 @@ from nonebot import logger
 from nonebot.adapters.qq import Adapter as QQAdapter
 from nonebot.log import default_filter, default_format, logger_id
 
+from src.env_layers import env_files
 from src.storage import get_db
 
 # 移除 NoneBot 默认的日志处理器
@@ -58,7 +59,8 @@ logger.add(
     retention="30 days",
 )
 
-nonebot.init()
+# 配置分层 .env.prod < .env < data/override.env，见 src/env_layers.py
+nonebot.init(_env_file=env_files())
 
 driver = nonebot.get_driver()
 # QQ 官方机器人适配器。NoneBot 2.5 的 load_from_toml 不读 adapters 键，需手动注册。

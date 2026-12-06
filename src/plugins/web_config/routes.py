@@ -1,95 +1,70 @@
-"""Web Config REST 路由。
+"""管理页 REST 接口，前缀 ``/web_config/api``。
 
-所有接口前缀 `/web_config/api`,均依赖 verify_token 鉴权。
+除 ``/meta`` 外都要通过 :func:`auth.verify_token`。
 """
 
-from __future__ import annotations
-
-import logging
-import re
-from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 
-from .auth import verify_token
-from .env_store import read_env, write_fields
-from .scanner import scan_all_plugins
+from . import directory, service
+from .auth import auth_mode, verify_token
 
-logger = logging.getLogger("web_config.routes")
-
+public = APIRouter(prefix="/web_config/api", tags=["web_config"])
 router = APIRouter(
     prefix="/web_config/api", tags=["web_config"], dependencies=[Depends(verify_token)]
 )
 
-# 合法环境变量名:`^[A-Za-z_][A-Za-z0-9_]*$`。防止 key 含 `\n` 等字符
-# 在 .env 中造成注入(例如 `"a\nEVIL=injected"` 会被 python-dotenv 当成新变量)。
-ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+class ConfigPatch(BaseModel):
+    set: dict[str, Any] = Field(default_factory=dict, description="要写入覆盖层的配置项")
+    unset: list[str] = Field(default_factory=list, description="要从覆盖层删除的配置项")
 
 
-def _plugins_dir() -> Path:
-    """从插件 __init__ 拿到 PLUGINS_DIR。函数内 import 避免循环。"""
-    from . import PLUGINS_DIR  # noqa: PLC0415
-
-    return PLUGINS_DIR
+class NoteBody(BaseModel):
+    note: str = Field(default="", max_length=100)
 
 
-def _env_file() -> Path:
-    from . import ENV_FILE  # noqa: PLC0415
-
-    return ENV_FILE
-
-
-@router.get("/schema")
-def get_schema() -> list[dict[str, Any]]:
-    """返回所有插件的 form schema。"""
-    plugins = scan_all_plugins(_plugins_dir())
-    return [_plugin_to_dict(p) for p in plugins]
+@public.get("/meta")
+def get_meta() -> dict[str, Any]:
+    """前端启动时调用：是否需要登录。"""
+    return {"auth": auth_mode()}
 
 
-@router.get("/config")
-def get_config() -> dict[str, str]:
-    """返回 .env.prod 当前所有 KV。"""
-    return read_env(_env_file())
+@router.get("/state")
+def get_state() -> dict[str, Any]:
+    return service.config_state()
 
 
-@router.put("/config")
-def put_config(body: dict[str, Any]) -> dict[str, bool]:
-    """部分更新 .env.prod。"""
-    bad_keys = [k for k in body if not ENV_KEY_RE.match(k)]
-    if bad_keys:
-        raise HTTPException(400, f"非法的配置项名: {bad_keys[:3]}")
+@router.patch("/config")
+def patch_config(body: ConfigPatch) -> dict[str, Any]:
+    if not body.set and not body.unset:
+        raise HTTPException(400, "没有要保存的修改")
     try:
-        write_fields(_env_file(), body)
-    except (OSError, PermissionError) as e:
-        logger.exception("写入 .env.prod 失败")
-        raise HTTPException(500, f"写入 .env.prod 失败: {e}. 检查 docker volume 是否为 rw") from e
+        service.apply_changes(body.set, body.unset)
+    except service.ConfigError as e:
+        raise HTTPException(422, {"problems": e.problems}) from e
+    except OSError as e:
+        raise HTTPException(500, f"写入覆盖层失败：{e}") from e
+    return service.config_state()
+
+
+@router.get("/directory")
+async def get_directory() -> dict[str, list[dict[str, Any]]]:
+    return await directory.list_entries()
+
+
+@router.put("/directory/{kind}/{openid}")
+async def put_note(kind: Literal["group", "user"], openid: str, body: NoteBody) -> dict[str, bool]:
+    await directory.set_note(kind, openid, body.note)
     return {"ok": True}
 
 
-# ── 序列化辅助 ────────────────────────────────────────────────
-# dataclasses.asdict 会递归转 dict,且对 None / list 处理符合 JSON 期望。
+@router.delete("/directory/{kind}/{openid}")
+async def delete_directory_entry(kind: Literal["group", "user"], openid: str) -> dict[str, bool]:
+    await directory.delete_entry(kind, openid)
+    return {"ok": True}
 
 
-def _field_to_dict(f: Any) -> dict[str, Any]:
-    return {
-        "key": f.key,
-        "label": f.label,
-        "type": f.type,
-        "default": f.default,
-        "secret": f.secret,
-        "description": f.description,
-        "min": f.min,
-        "max": f.max,
-        "options": f.options,
-        "subfields": [_field_to_dict(s) for s in f.subfields] if f.subfields else None,
-    }
-
-
-def _plugin_to_dict(p: Any) -> dict[str, Any]:
-    return {
-        "plugin_name": p.plugin_name,
-        "display_name": p.display_name,
-        "description": p.description,
-        "fields": [_field_to_dict(f) for f in p.fields],
-    }
+__all__ = ["public", "router"]

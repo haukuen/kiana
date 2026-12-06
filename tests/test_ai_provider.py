@@ -319,7 +319,9 @@ async def test_openai_chat_empty_content_is_strict_failure() -> None:
         await _call()
 
 
-@pytest.mark.parametrize("finish_reason", ["length", "content_filter", "tool_calls", "function_call"])
+@pytest.mark.parametrize(
+    "finish_reason", ["length", "content_filter", "tool_calls", "function_call"]
+)
 async def test_openai_chat_bad_finish_reasons_raise(finish_reason: str) -> None:
     from src.plugins.ai_provider import AIResponseError
 
@@ -625,9 +627,7 @@ async def test_responses_response_model_uses_official_text_format() -> None:
                 "role": "assistant",
                 "status": "completed",
                 "id": "m-1",
-                "content": [
-                    {"type": "output_text", "text": '{"score": 61}', "annotations": []}
-                ],
+                "content": [{"type": "output_text", "text": '{"score": 61}', "annotations": []}],
             },
         ]
     )
@@ -658,17 +658,23 @@ async def test_responses_response_model_uses_official_text_format() -> None:
     ("payload", "match"),
     [
         pytest.param(
-            _responses_reply([], status="failed", error={"message": "上游炸了"}, output_text="残缺文本"),
+            _responses_reply(
+                [], status="failed", error={"message": "上游炸了"}, output_text="残缺文本"
+            ),
             "上游炸了",
             id="failed-error-message",
         ),
         pytest.param(
-            _responses_reply([], status="incomplete", incomplete_details={"reason": "max_output_tokens"}),
+            _responses_reply(
+                [], status="incomplete", incomplete_details={"reason": "max_output_tokens"}
+            ),
             "截断",
             id="incomplete-max-tokens",
         ),
         pytest.param(
-            _responses_reply([], status="incomplete", incomplete_details={"reason": "content_filter"}),
+            _responses_reply(
+                [], status="incomplete", incomplete_details={"reason": "content_filter"}
+            ),
             "安全过滤",
             id="incomplete-content-filter",
         ),
@@ -710,7 +716,9 @@ async def test_responses_failed_status_gates_before_any_text_extraction() -> Non
     from src.plugins.ai_provider import AIResponseError
 
     _install(_provider(protocol="openai_responses"))
-    payload = _responses_reply([], status="failed", error={"message": "boom"}, output_text="看起来能用")
+    payload = _responses_reply(
+        [], status="failed", error={"message": "boom"}, output_text="看起来能用"
+    )
     with (
         mock_ai_http(lambda request: httpx2.Response(200, json=payload)),
         pytest.raises(AIResponseError, match="boom"),
@@ -766,14 +774,17 @@ async def test_malformed_json_body_maps_to_response_error(protocol: str, structu
 
     _install(_provider(protocol=protocol))
     with (
-        mock_ai_http(lambda request: httpx2.Response(
-            200, content=b"{broken", headers={"content-type": "application/json"},
-        )),
+        mock_ai_http(
+            lambda request: httpx2.Response(
+                200,
+                content=b"{broken",
+                headers={"content-type": "application/json"},
+            )
+        ),
         pytest.raises(AIResponseError, match="不是合法 JSON") as exc_info,
     ):
         await _call(response_model=_rating_model() if structured else None)
     assert isinstance(exc_info.value.__cause__, json.JSONDecodeError)
-
 
 
 async def test_network_error_and_non_json_body_map_to_respective_errors() -> None:
@@ -875,11 +886,20 @@ def test_error_types_config_injection_defaults_backward_compatible() -> None:
     class MyConfig(Exception):
         pass
 
-    legacy = AIErrorTypes(timeout=ValueError, auth=ValueError, service=ValueError, response=ValueError)
+    legacy = AIErrorTypes(
+        timeout=ValueError, auth=ValueError, service=ValueError, response=ValueError
+    )
     assert legacy.config is AIConfigError, "旧四参数构造兼容，config 默认共享类型"
-    assert AIErrorTypes(
-        timeout=ValueError, auth=ValueError, service=ValueError, response=ValueError, config=MyConfig
-    ).config is MyConfig
+    assert (
+        AIErrorTypes(
+            timeout=ValueError,
+            auth=ValueError,
+            service=ValueError,
+            response=ValueError,
+            config=MyConfig,
+        ).config
+        is MyConfig
+    )
 
 
 async def test_input_validation_uses_injected_config_error_type() -> None:
@@ -890,7 +910,11 @@ async def test_input_validation_uses_injected_config_error_type() -> None:
 
     _install(_provider())
     errors = AIErrorTypes(
-        timeout=ValueError, auth=ValueError, service=ValueError, response=ValueError, config=MyConfig
+        timeout=ValueError,
+        auth=ValueError,
+        service=ValueError,
+        response=ValueError,
+        config=MyConfig,
     )
     with pytest.raises(MyConfig):
         await _call(json_object=True, response_model=_rating_model(), errors=errors)
@@ -1007,18 +1031,31 @@ async def test_auto_chat_probe_omits_token_budget() -> None:
     _install(_provider(protocol="auto"))
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, json={
-            "id": "chat-1",
-            "object": "chat.completion",
-            "created": 0,
-            "model": "gpt-test",
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "OK"}}],
-        })
+        return httpx2.Response(
+            200,
+            json={
+                "id": "chat-1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-test",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "OK"},
+                    }
+                ],
+            },
+        )
 
     with mock_ai_http(handler) as http:
         await _call()
 
-    probes = [body for body in http.bodies() if body.get("messages", [{}])[0].get("content") == "Reply with OK only."]
+    probes = [
+        body
+        for body in http.bodies()
+        if body.get("messages", [{}])[0].get("content") == "Reply with OK only."
+    ]
     assert len(probes) == 1
     assert probes[0]["messages"] == [{"role": "user", "content": "Reply with OK only."}]
     assert "max_completion_tokens" not in probes[0]
@@ -1033,13 +1070,22 @@ async def test_auto_cache_is_keyed_by_endpoint_model_and_credential_fingerprint(
     _install(_provider(protocol="auto"))
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, json={
-            "id": "chat-1",
-            "object": "chat.completion",
-            "created": 0,
-            "model": "gpt-test",
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "OK"}}],
-        })
+        return httpx2.Response(
+            200,
+            json={
+                "id": "chat-1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-test",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "OK"},
+                    }
+                ],
+            },
+        )
 
     with mock_ai_http(handler) as http:
         await _call()
@@ -1050,9 +1096,12 @@ async def test_auto_cache_is_keyed_by_endpoint_model_and_credential_fingerprint(
         await _call()
 
     assert len(http.requests) == 4, "两次完整调用各含一次探测与一次业务请求"
-    assert auto_cached_protocol(
-        ProviderConfig(**_provider(protocol="auto", api_key="sk-rotated")), "gpt-test"
-    ) == "openai_chat"
+    assert (
+        auto_cached_protocol(
+            ProviderConfig(**_provider(protocol="auto", api_key="sk-rotated")), "gpt-test"
+        )
+        == "openai_chat"
+    )
 
 
 async def test_auto_concurrent_first_probe_only_fires_once() -> None:
@@ -1062,13 +1111,22 @@ async def test_auto_concurrent_first_probe_only_fires_once() -> None:
     _install(_provider(protocol="auto"))
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, json={
-            "id": "chat-1",
-            "object": "chat.completion",
-            "created": 0,
-            "model": "gpt-test",
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "OK"}}],
-        })
+        return httpx2.Response(
+            200,
+            json={
+                "id": "chat-1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-test",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "OK"},
+                    }
+                ],
+            },
+        )
 
     with mock_ai_http(handler) as http:
         first, second = await asyncio.gather(_call(), _call())
@@ -1356,59 +1414,19 @@ def test_source_has_no_matcher_or_job_registration() -> None:
             assert token not in source, f"{path.name} 不应出现 {token}"
 
 
-def test_config_module_loads_standalone_like_web_config() -> None:
-    """config.py 必须能被 web_config 的扫描器单独加载。
+def test_web_config_exposes_provider_schema() -> None:
+    """管理页的字段描述：ai_providers 是对象列表，api_key 是密钥（只写不读）。"""
+    from src.plugins.ai_provider.config import Config
+    from src.plugins.web_config.fields import model_fields, secret_paths
 
-    扫描器用一个**不在 sys.modules 里**的合成模块名 exec 本文件（见
-    ``web_config/scanner.py:_load_config_module``），所以模块级相对 import 会
-    ModuleNotFoundError，模块级 ``get_plugin_config(Config)`` 会因为嵌套模型
-    解析不出来而抛 PydanticUserError —— 任一情况都会让本插件的配置在管理界面里
-    静默消失。这里复现同样的加载方式。
-    """
-    import importlib.util
-
-    config_path = PLUGIN_ROOT / "config.py"
-    spec = importlib.util.spec_from_file_location("kiana_scan_test_ai_provider", config_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)  # 不得抛错
-
-    assert set(module.Config.model_fields) == {
-        "ai_providers",
-        "ai_default_model",
-        "ai_plugin_models",
-    }
-
-
-def test_web_config_scanner_exposes_provider_schema() -> None:
-    """扫描结果要是 list_object + 子字段，且 api_key 打上 secret。"""
-    import importlib.util
-    import sys
-
-    scanner_path = PLUGIN_ROOT.parent / "web_config" / "scanner.py"
-    spec = importlib.util.spec_from_file_location("kiana_scan_test_scanner", scanner_path)
-    assert spec is not None and spec.loader is not None
-    scanner = importlib.util.module_from_spec(spec)
-    # 按文件路径加载的模块要先登记进 sys.modules：scanner 自己用了 dataclass +
-    # 字符串注解，dataclasses 解析注解时找不到模块会直接报错。
-    sys.modules[spec.name] = scanner
-    try:
-        spec.loader.exec_module(scanner)
-    finally:
-        sys.modules.pop(spec.name, None)
-
-    schema = scanner.scan_plugin(PLUGIN_ROOT)
-    assert schema is not None, "web_config 扫描器必须能读出 ai_provider 的配置"
-
-    fields = {field.key: field for field in schema.fields}
+    fields = {field.key: field for field in model_fields(Config)}
     providers = fields["ai_providers"]
     assert providers.type == "list_object"
     subfields = {sub.key: sub for sub in providers.subfields or []}
     assert subfields["api_key"].secret is True
     assert subfields["protocol"].type == "enum"
     assert "anthropic_messages" in (subfields["protocol"].options or [])
-
-
+    assert secret_paths(providers) == [("*", "api_key")]
 
 
 async def test_sdk_http_client_is_closed_on_success_and_failure() -> None:
@@ -1427,7 +1445,9 @@ async def test_sdk_http_client_is_closed_on_success_and_failure() -> None:
             return client
 
     # 失败路径：客户端被关闭
-    with patch(AI_HTTP_TARGET, new=RecordingMock(status_error(401, body={"error": {"message": "bad key"}}))):
+    with patch(
+        AI_HTTP_TARGET, new=RecordingMock(status_error(401, body={"error": {"message": "bad key"}}))
+    ):
         with pytest.raises(AIAuthError):
             await _call()
     assert created and created[-1].is_closed, "异常路径必须关闭传输客户端"
@@ -1454,18 +1474,21 @@ async def test_sdk_http_client_is_closed_on_success_and_failure() -> None:
     assert created[-1].is_closed, "取消路径也必须关闭客户端"
 
 
-@pytest.mark.parametrize("content, expected", [
-    ('{"x": 1}', '{"x": 1}'),
-    ('```json\n{"x": 1}\n```', '{"x": 1}'),
-    ('```\n{"x": 1}\n```', '{"x": 1}'),
-    ('  说明\n```JSON\n{"x": 1}\n```\n结束  ', '{"x": 1}'),
-    ('```json\n{"nested": {"text": "{}"}}\n```', '{"nested": {"text": "{}"}}'),
-    ('```json\n{invalid}\n```', '{invalid}'),
-    ('', None),
-    ('```json\n[]\n```', None),
-    ('} {', None),
-    ('{"x": 1', None),
-])
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        ('{"x": 1}', '{"x": 1}'),
+        ('```json\n{"x": 1}\n```', '{"x": 1}'),
+        ('```\n{"x": 1}\n```', '{"x": 1}'),
+        ('  说明\n```JSON\n{"x": 1}\n```\n结束  ', '{"x": 1}'),
+        ('```json\n{"nested": {"text": "{}"}}\n```', '{"nested": {"text": "{}"}}'),
+        ("```json\n{invalid}\n```", "{invalid}"),
+        ("", None),
+        ("```json\n[]\n```", None),
+        ("} {", None),
+        ('{"x": 1', None),
+    ],
+)
 def test_extract_json_text_preserves_object_and_missing_object_error(content, expected) -> None:
     from src.plugins.ai_provider import AIResponseError, extract_json_text
 

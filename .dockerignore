@@ -1,6 +1,9 @@
 # ----- Project -----
 
-# .env.*
+# .env 是本机手写的配置与密钥，不能打进镜像（线上的配置走 compose 挂载的 .env.prod）
+.env
+data/
+log/
 .dockerignore
 Dockerfile
 docker-compose.yml

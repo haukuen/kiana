@@ -61,6 +61,11 @@ async def load_plugins(_nonebot_init: None):
     load_plugin("src.plugins.qqq")
     load_plugin("src.plugins.doubili")
     load_plugin("src.plugins.un_nickname")
+    # web_config 的测试要看到所有插件的配置。必须在任何用例直接 import 插件模块之前加载：
+    # 模块先被当普通模块导入后，load_plugin 就不会再把它登记成插件。
+    load_plugin("src.plugins.anime_trace")
+    load_plugin("src.plugins.gotify")
+    load_plugin("src.plugins.web_config")
 
     from src.plugins.un_nickname.db import ensure_schema as ensure_un_nickname_schema
 

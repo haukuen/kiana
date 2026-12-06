@@ -5,27 +5,45 @@ from pydantic import BaseModel, Field
 
 class Config(BaseModel):
     # 平台解析开关
-    enable_bilibili: bool = True
-    enable_douyin: bool = True
-    enable_xiaohongshu: bool = True
+    enable_bilibili: bool = Field(default=True, description="是否解析 B 站链接")
+    enable_douyin: bool = Field(default=True, description="是否解析抖音链接")
+    enable_xiaohongshu: bool = Field(default=True, description="是否解析小红书链接")
     xiaohongshu_cookie: str = Field(
         default="", description="小红书 Cookie", json_schema_extra={"secret": True}
     )
 
     # Bilibili 分群配置
-    bilibili_group_mode: Literal["all", "whitelist", "blacklist"] = "all"
-    bilibili_group_whitelist: list[str] = []
-    bilibili_group_blacklist: list[str] = []
+    bilibili_group_mode: Literal["all", "whitelist", "blacklist"] = Field(
+        default="all", description="B 站解析的群组控制模式"
+    )
+    bilibili_group_whitelist: list[str] = Field(
+        default=[], description="B 站解析白名单群(仅在 whitelist 模式生效)"
+    )
+    bilibili_group_blacklist: list[str] = Field(
+        default=[], description="B 站解析黑名单群(仅在 blacklist 模式生效)"
+    )
 
     # Douyin 分群配置
-    douyin_group_mode: Literal["all", "whitelist", "blacklist"] = "all"
-    douyin_group_whitelist: list[str] = []
-    douyin_group_blacklist: list[str] = []
+    douyin_group_mode: Literal["all", "whitelist", "blacklist"] = Field(
+        default="all", description="抖音解析的群组控制模式"
+    )
+    douyin_group_whitelist: list[str] = Field(
+        default=[], description="抖音解析白名单群(仅在 whitelist 模式生效)"
+    )
+    douyin_group_blacklist: list[str] = Field(
+        default=[], description="抖音解析黑名单群(仅在 blacklist 模式生效)"
+    )
 
     # Xiaohongshu 分群配置
-    xiaohongshu_group_mode: Literal["all", "whitelist", "blacklist"] = "all"
-    xiaohongshu_group_whitelist: list[str] = []
-    xiaohongshu_group_blacklist: list[str] = []
+    xiaohongshu_group_mode: Literal["all", "whitelist", "blacklist"] = Field(
+        default="all", description="小红书解析的群组控制模式"
+    )
+    xiaohongshu_group_whitelist: list[str] = Field(
+        default=[], description="小红书解析白名单群(仅在 whitelist 模式生效)"
+    )
+    xiaohongshu_group_blacklist: list[str] = Field(
+        default=[], description="小红书解析黑名单群(仅在 blacklist 模式生效)"
+    )
 
     BILIBILI_API_URL: str = "https://api.bilibili.com/x/player/playurl"
     BILIBILI_VIEW_API_URL: str = "https://api.bilibili.com/x/web-interface/view"
@@ -39,12 +57,12 @@ class Config(BaseModel):
     }
 
     # 视频相关参数
-    VIDEO_QUALITY: int = 64  # 视频清晰度参数
+    VIDEO_QUALITY: int = Field(default=64, description="B 站视频清晰度参数（qn）")
 
     # 视频限制
-    MAX_VIDEO_SIZE: int = 50 * 1024 * 1024  # 最大视频大小(bytes)
-    MAX_VIDEO_DURATION: int = 300  # 最大视频时长(秒)
+    MAX_VIDEO_SIZE: int = Field(default=50 * 1024 * 1024, description="最大视频大小（字节）")
+    MAX_VIDEO_DURATION: int = Field(default=300, description="最大视频时长（秒）")
 
     # HTTP 超时配置
-    HTTP_TIMEOUT: float = 30.0  # 常规 HTTP 请求超时（秒）
-    DOWNLOAD_TIMEOUT: float = 60.0  # 下载请求超时（秒）
+    HTTP_TIMEOUT: float = Field(default=30.0, description="常规 HTTP 请求超时（秒）")
+    DOWNLOAD_TIMEOUT: float = Field(default=60.0, description="下载请求超时（秒）")
