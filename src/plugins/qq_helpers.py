@@ -19,6 +19,12 @@
   ``MessageSegment.mention_user`` 会序列化成 ``<@openid>``，所以不能用它来 @ 人。
   具体用法见 ``un_nickname.utils.at_tag``。
 - 每条消息只能带一个媒体文件（图片/视频/语音/文件），没有合并转发。
+- 消息发出后不能编辑。要「点一下再展示」只能挂回调按钮（``action.type=1``）：
+  点击推送 ``INTERACTION_CREATE``（需订阅 ``interaction`` intent），收到后必须先
+  ``put_interaction`` 应答，否则客户端一直转圈；再用事件最外层 id（``event.event_id``）
+  被动回复一条新消息。自定义按钮在文档里标为「内邀开通」，但 2026-12-06 用测试 bot
+  真机验证：群聊里自定义回调按钮能正常发出、点击回调能收到，``code=2`` 应答会让客户端
+  弹「操作频繁」。其他 bot 不保证同样开通，发送时仍保留失败回退。
 - 测试 QQ 的消息语法时**一条一条发、逐条确认**：主动消息在群里限 20 条/分钟，
   连发时后面的会被静默降级（@ 不渲染），很容易误判成「语法不支持」。
 """
@@ -27,17 +33,24 @@ import re
 from collections.abc import Awaitable, Callable
 
 from nonebot.adapters import Event as BaseEvent
-from nonebot.adapters.qq import GroupMessageCreateEvent, QQMessageEvent
+from nonebot.adapters.qq import (
+    GroupMessageCreateEvent,
+    InteractionCreateEvent,
+    QQMessageEvent,
+)
 from nonebot.consts import REGEX_MATCHED
 from nonebot.typing import T_State
 
 
 def get_group_id(event: BaseEvent) -> str | None:
-    """取群标识（32 位 openid）；非群消息返回 None。
+    """取群标识（32 位 openid）；非群场景返回 None。
 
     ``GroupAtMessageCreateEvent`` 是 ``GroupMessageCreateEvent`` 的子类，已一并覆盖。
+    群里点按钮触发的 ``InteractionCreateEvent`` 也返回所在群，这样分群白/黑名单对按钮同样生效。
     """
     if isinstance(event, GroupMessageCreateEvent):
+        return event.group_openid
+    if isinstance(event, InteractionCreateEvent):
         return event.group_openid
     return None
 

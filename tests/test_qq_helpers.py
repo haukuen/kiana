@@ -110,6 +110,12 @@ def test_group_at_event_is_treated_as_group_event():
     assert h.get_group_id(event) == GROUP_OPENID
 
 
+def test_interaction_event_group_id():
+    """群里点按钮的互动事件取得到所在群，单聊点按钮返回 None——分群名单靠它对按钮生效。"""
+    assert h.get_group_id(qh.make_interaction_event("x")) == GROUP_OPENID
+    assert h.get_group_id(qh.make_interaction_event("x", group_openid=None)) is None
+
+
 # ---------- 纯文本提取 ----------
 
 

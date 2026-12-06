@@ -1,18 +1,34 @@
 """基金/股票/指数查询插件"""
 
 import re
+import time
 
-from nonebot import logger, on_message
-from nonebot.adapters.qq import MessageSegment, QQMessageEvent
+from nonebot import logger, on_message, on_type
+from nonebot.adapters.qq import (
+    Bot as QQBot,
+    InteractionCreateEvent,
+    MessageSegment,
+    QQMessageEvent,
+)
+from nonebot.adapters.qq.exception import ActionFailed, RateLimitException
+from nonebot.adapters.qq.models import (
+    Action,
+    Button,
+    InlineKeyboard,
+    InlineKeyboardRow,
+    MessageKeyboard,
+    Permission,
+    RenderData,
+)
 from nonebot.exception import MatcherException
 from nonebot.plugin import PluginMetadata
 from nonebot.rule import Rule
 
 from ..group_permission import create_group_rule
-from ..qq_helpers import get_plain_text, regex_rule
+from ..qq_helpers import get_group_id, get_plain_text, regex_rule
 from .code_identifier import CodeType, identify_code_type
 from .config import Config
-from .queries import query_by_code_type
+from .queries import query_by_code_type, query_fund_holdings
 from .runtime import get_plugin_config_cached
 
 __plugin_meta__ = PluginMetadata(
@@ -129,11 +145,74 @@ def build_fund_markdown(info_text: str, holdings_text: str | None) -> str:
     return "\n\n".join(blocks)
 
 
+# ---------- 十大重仓股按钮 ----------
+#
+# QQ 消息发出后不能编辑，也没有折叠，所以「默认不展示、点了才展示」只能做成：
+# 基金回复下挂一个回调按钮，点击推送 INTERACTION_CREATE，再被动回复一条持仓消息。
+
+HOLDINGS_BUTTON_PREFIX = "fund_holdings:"
+"""按钮 data 的前缀，后接 6 位基金代码；回调里靠它认出是本插件的按钮。"""
+
+_HOLDINGS_COOLDOWN_SECONDS = 30
+"""同一群（私聊按用户）同一只基金的冷却时间，防止群里多人连点刷屏、耗被动回复额度。"""
+
+_holdings_last_click: dict[tuple[str, str], float] = {}
+
+
+def build_holdings_keyboard(code: str) -> MessageKeyboard:
+    """构造「十大重仓股」回调按钮（所有人可点）。"""
+    return MessageKeyboard(
+        content=InlineKeyboard(
+            rows=[
+                InlineKeyboardRow(
+                    buttons=[
+                        Button(
+                            id="holdings",
+                            render_data=RenderData(
+                                label="十大重仓股", visited_label="十大重仓股", style=1
+                            ),
+                            action=Action(
+                                type=1,
+                                permission=Permission(type=2),
+                                data=f"{HOLDINGS_BUTTON_PREFIX}{code}",
+                                unsupport_tips="当前 QQ 版本不支持按钮，请升级后再试",
+                            ),
+                        )
+                    ]
+                )
+            ]
+        )
+    )
+
+
+def _should_attach_holdings_button(code_type: CodeType, holdings_text: str | None) -> bool:
+    """只有场外基金、且这次回复没有附带持仓时才挂按钮。"""
+    if code_type != CodeType.OFF_MARKET_FUND or holdings_text is not None:
+        return False
+    return get_plugin_config_cached().fund_holdings_button
+
+
+async def _send_with_holdings_button(bot: QQBot, event: QQMessageEvent, markdown: str, code: str):
+    """发送带按钮的基金回复；按钮被拒（如未开通自定义按钮）时退回纯 Markdown。
+
+    限频错误不回退：再发一次只会继续被限。
+    """
+    segment = MessageSegment.markdown(markdown)
+    try:
+        await bot.send(event, segment + MessageSegment.keyboard(build_holdings_keyboard(code)))
+    except RateLimitException:
+        raise
+    except ActionFailed as e:
+        logger.warning(f"带按钮的基金回复发送失败，改发不带按钮的版本 [{code}]: {e}")
+        await bot.send(event, segment)
+
+
 @fund_query.handle()
-async def handle_fund_query(event: QQMessageEvent) -> None:
+async def handle_fund_query(bot: QQBot, event: QQMessageEvent) -> None:
     """处理基金/股票查询请求
 
     Args:
+        bot: QQ Bot 实例
         event: 消息事件
     """
     code = get_plain_text(event)
@@ -149,15 +228,94 @@ async def handle_fund_query(event: QQMessageEvent) -> None:
         # 查询数据
         info_text, holdings_text = await query_by_code_type(code, code_type)
 
-        if info_text:
-            markdown = build_fund_markdown(info_text, holdings_text)
-            await fund_query.finish(MessageSegment.markdown(markdown))
-        else:
+        if not info_text:
             logger.info(f"未能获取到数据: {code}")
-            # 静默失败，不发送任何消息
+            return  # 静默失败，不发送任何消息
+
+        markdown = build_fund_markdown(info_text, holdings_text)
+        if _should_attach_holdings_button(code_type, holdings_text):
+            await _send_with_holdings_button(bot, event, markdown, code)
+        else:
+            await fund_query.finish(MessageSegment.markdown(markdown))
 
     except MatcherException:
         return
     except Exception as e:
         logger.error(f"处理查询请求失败 [{code}]: {e}", exc_info=True)
         # 静默失败，不发送任何消息
+
+
+def _parse_holdings_button(event: InteractionCreateEvent) -> str | None:
+    """从按钮回调里取基金代码；不是本插件的按钮或代码非法时返回 None。"""
+    data = event.data.resolved.button_data or ""
+    if not data.startswith(HOLDINGS_BUTTON_PREFIX):
+        return None
+    code = data.removeprefix(HOLDINGS_BUTTON_PREFIX)
+    if identify_code_type(code) != CodeType.OFF_MARKET_FUND:
+        return None
+    return code
+
+
+async def _is_holdings_button(event: InteractionCreateEvent) -> bool:
+    return _parse_holdings_button(event) is not None
+
+
+def _in_cooldown(event: InteractionCreateEvent, code: str) -> bool:
+    """检查并记录点击；冷却期内返回 True。"""
+    now = time.monotonic()
+    if len(_holdings_last_click) > 512:
+        expired = [
+            k for k, t in _holdings_last_click.items() if now - t >= _HOLDINGS_COOLDOWN_SECONDS
+        ]
+        for k in expired:
+            del _holdings_last_click[k]
+
+    key = (get_group_id(event) or event.get_user_id(), code)
+    last = _holdings_last_click.get(key)
+    if last is not None and now - last < _HOLDINGS_COOLDOWN_SECONDS:
+        return True
+    _holdings_last_click[key] = now
+    return False
+
+
+def build_holdings_markdown(code: str, holdings_text: str) -> str:
+    """持仓单独成一条消息时，标题带上基金代码，群里多人点不同基金时分得清。"""
+    title, *rest = holdings_text.splitlines()
+    if code not in title:
+        title = f"{code} {title}"
+    return build_fund_markdown("\n".join([title, *rest]), None)
+
+
+holdings_button = on_type(InteractionCreateEvent, rule=Rule(fund_group_rule, _is_holdings_button))
+
+
+@holdings_button.handle()
+async def handle_holdings_button(bot: QQBot, event: InteractionCreateEvent) -> None:
+    """处理「十大重仓股」按钮点击
+
+    先应答互动事件（不应答客户端会一直转圈），再查持仓、被动回复一条新消息。
+    持仓接口较慢，所以应答放在查询之前。
+    """
+    code = _parse_holdings_button(event)
+    if code is None:
+        return
+
+    try:
+        if _in_cooldown(event, code):
+            await bot.put_interaction(interaction_id=event.id, code=2)  # 操作频繁
+            return
+        await bot.put_interaction(interaction_id=event.id, code=0)
+    except ActionFailed as e:
+        logger.warning(f"应答按钮互动失败 [{code}]: {e}")
+
+    try:
+        holdings_text = await query_fund_holdings(code)
+        if holdings_text is None:
+            await holdings_button.finish(f"暂时获取不到 {code} 的十大重仓股，请稍后再试")
+        await holdings_button.finish(
+            MessageSegment.markdown(build_holdings_markdown(code, holdings_text))
+        )
+    except MatcherException:
+        return
+    except Exception as e:
+        logger.error(f"处理十大重仓股按钮失败 [{code}]: {e}", exc_info=True)

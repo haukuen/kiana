@@ -53,17 +53,27 @@ async def _query_off_market_fund(code: str) -> tuple[str | None, str | None]:
     info_text = format_fund_info(code, fund_data)
 
     # 获取持仓数据。默认关闭：带上十大重仓股回复太长，关闭时连请求都不发。
+    # 关闭时由按钮按需调用 query_fund_holdings。
     if not _get_config_value("fund_enable_holdings", False):
         return info_text, None
 
-    holdings_data = await get_fund_holdings(code)
-    holdings_text = None
-    if holdings_data["success"]:
-        holdings_text = format_fund_holdings(code, holdings_data)
-    else:
-        logger.info(f"获取基金持仓数据失败: {holdings_data.get('error', '未知错误')}")
+    return info_text, await query_fund_holdings(code)
 
-    return info_text, holdings_text
+
+async def query_fund_holdings(code: str) -> str | None:
+    """查询并格式化场外基金的十大重仓股
+
+    Args:
+        code: 场外基金代码
+
+    Returns:
+        格式化后的持仓文本，获取失败时返回 None
+    """
+    holdings_data = await get_fund_holdings(code)
+    if not holdings_data["success"]:
+        logger.info(f"获取基金持仓数据失败: {holdings_data.get('error', '未知错误')}")
+        return None
+    return format_fund_holdings(code, holdings_data)
 
 
 async def _query_market_fund(

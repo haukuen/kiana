@@ -53,7 +53,15 @@ Bot: **东吴移动互联混合C**
      ...
 ```
 
-开启 `fund_enable_holdings` 后末尾追加一段：
+默认回复下方挂一个 **「十大重仓股」按钮**，点了才查持仓、单独回一条消息（标题带基金代码）。
+QQ 消息发出后不能编辑，所以是「再发一条」而不是在原消息里展开。
+
+- 需要在 `QQ_BOTS` 的 `intent` 里打开 `"interaction":true`，否则按钮点了一直转圈
+- 同群（私聊按用户）同一只基金 30 秒内只响应一次，期间再点提示「操作频繁」
+- 平台拒收带按钮的消息时（例如未开通自定义按钮），自动改发不带按钮的版本
+- 不想要按钮设 `fund_holdings_button=false`
+
+开启 `fund_enable_holdings` 后不再挂按钮，而是直接在末尾追加一段：
 
 ```
      **十大重仓股 (2024Q4)**
@@ -119,4 +127,5 @@ Bot: **沪深300ETF**
 | `fund_enable_off_market` | bool | true | 是否启用场外基金查询 |
 | `fund_enable_index` | bool | true | 是否启用指数查询 |
 | `fund_enable_holdings` | bool | false | 是否在基金回复里附带十大重仓股（关闭时连持仓接口都不请求） |
+| `fund_holdings_button` | bool | true | 不附带持仓时，是否在场外基金回复下挂「十大重仓股」按钮（需 `interaction` intent） |
 | `fund_enable_data_source_fallback` | bool | true | 是否启用数据源切换 |

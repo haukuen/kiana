@@ -41,6 +41,11 @@ class Config(BaseModel):
     # 场外基金的十大重仓股。默认关闭：QQ 官方没有折叠/合并转发，带上这 10 行回复太长。
     # 关闭时连持仓接口都不请求。想恢复在 .env 里设 fund_enable_holdings=true。
     fund_enable_holdings: bool = Field(default=False, description="是否在基金回复里附带十大重仓股")
+    # 不附带时，在场外基金回复下挂一个「十大重仓股」按钮，点了才查、才发。
+    # 需要 QQ_BOTS 的 intent 里打开 interaction，否则按钮点了没反应。
+    fund_holdings_button: bool = Field(
+        default=True, description="十大重仓股不附带时，是否在场外基金回复下挂查看按钮"
+    )
 
     # 数据源配置
     fund_enable_data_source_fallback: bool = Field(

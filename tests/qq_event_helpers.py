@@ -9,6 +9,7 @@ from nonebot.adapters.qq import (
     Bot as QQBot,
     C2CMessageCreateEvent,
     GroupMessageCreateEvent,
+    InteractionCreateEvent,
 )
 from nonebot.adapters.qq.config import BotInfo as QQBotInfo
 from nonebot.adapters.qq.models import Dispatch
@@ -107,6 +108,46 @@ def make_private_event(
         )
     )
     assert isinstance(event, C2CMessageCreateEvent)
+    return event
+
+
+def make_interaction_event(
+    button_data: str,
+    *,
+    interaction_id: str = "06915133-7aef-46ed-94f7-c50939e285ae",
+    user_openid: str = USER_OPENID,
+    group_openid: str | None = GROUP_OPENID,
+) -> InteractionCreateEvent:
+    """创建一条按钮回调事件（``INTERACTION_CREATE``，type=11）。
+
+    结构按官方文档「互动事件」示例；``group_openid=None`` 时构造单聊场景。
+    """
+    data: dict = {
+        "application_id": BOT_APP_ID,
+        "data": {"resolved": {"button_data": button_data, "button_id": "holdings"}, "type": 11},
+        "id": interaction_id,
+        "timestamp": _DEFAULT_TIMESTAMP,
+        "type": 11,
+        "version": 1,
+    }
+    if group_openid is None:
+        data |= {"chat_type": 2, "scene": "c2c", "user_openid": user_openid}
+    else:
+        data |= {
+            "chat_type": 1,
+            "scene": "group",
+            "group_openid": group_openid,
+            "group_member_openid": user_openid,
+        }
+    event = QQAdapter.payload_to_event(
+        Dispatch(
+            opcode=0,
+            data=data,
+            type="INTERACTION_CREATE",
+            id=f"INTERACTION_CREATE:{interaction_id}",
+        )
+    )
+    assert isinstance(event, InteractionCreateEvent)
     return event
 
 

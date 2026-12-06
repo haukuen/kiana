@@ -234,23 +234,25 @@ def test_holdings_default_is_off_in_config():
 # ---------- handler ----------
 
 
+_FUND_INFO = "东吴移动互联混合C\n代码: 002170\n\n阶段收益:\n近1月: 5.20%"
+_FUND_MARKDOWN = MessageSegment.markdown(
+    "**东吴移动互联混合C**\n\n代码: 002170\n\n**阶段收益:**\n\n近1月: 5.20%"
+)
+
+
 async def test_fund_handler_sends_markdown(app: App):
-    """回复是一条 Markdown 消息（替代原来的合并转发）。"""
+    """回复是一条 Markdown 消息（替代原来的合并转发）。非场外基金不挂按钮。"""
     from src.plugins.fund import fund_query
 
-    info_text = "东吴移动互联混合C\n代码: 002170\n\n阶段收益:\n近1月: 5.20%"
     with patch(
-        "src.plugins.fund.query_by_code_type", new=AsyncMock(return_value=(info_text, None))
+        "src.plugins.fund.query_by_code_type", new=AsyncMock(return_value=(_FUND_INFO, None))
     ):
         async with app.test_matcher(fund_query) as ctx:
             bot = _bot(ctx)
-            event = qh.make_group_event("002170")
+            event = qh.make_group_event("510300")
 
             ctx.receive_event(bot, event)
-            expected = MessageSegment.markdown(
-                "**东吴移动互联混合C**\n\n代码: 002170\n\n**阶段收益:**\n\n近1月: 5.20%"
-            )
-            ctx.should_call_send(event, expected, bot=bot, result=None, exception=None)
+            ctx.should_call_send(event, _FUND_MARKDOWN, bot=bot, result=None, exception=None)
 
 
 async def test_fund_handler_includes_holdings_section(app: App):
