@@ -358,24 +358,100 @@ async def test_douyin_oversized_video_is_rejected_before_download(
     download.assert_not_awaited()
 
 
-async def test_download_video_rejects_oversized_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """下载前拿不到大小的（小红书、抖音网页兜底），下载后再卡一次。"""
+# 下载前拿不到大小的（小红书、抖音网页兜底）只能下载时卡。下面几个用例走真实的 httpx 流式读取，
+# 只把传输层换成 MockTransport。
+
+
+class _StreamBody:
+    """分块吐出响应体，并记下被读走了几块。"""
+
+    def __init__(self, *chunks: bytes) -> None:
+        self.chunks = chunks
+        self.sent = 0
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            self.sent += 1
+            yield chunk
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, response: httpx.Response) -> None:
+    """让 doubili 的下载请求都拿到这个响应。"""
+    import src.plugins.doubili as doubili_module
+
+    def client_factory(**kwargs) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response), **kwargs)
+
+    monkeypatch.setattr(doubili_module, "AsyncClient", client_factory)
+
+
+async def test_download_video_stops_reading_once_over_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """服务端没报大小时边收边数，一超限就断开，后面的内容不再读进内存。"""
     import src.plugins.doubili as doubili_module
     from src.plugins.doubili.exceptions import VideoSizeExceededError
 
     monkeypatch.setattr(doubili_config(), "MAX_VIDEO_SIZE", 8)
-    monkeypatch.setattr(
-        doubili_module, "download_media", AsyncMock(return_value=BytesIO(b"123456789"))
-    )
+    body = _StreamBody(b"1234", b"5678", b"9", b"x" * 1024, b"y" * 1024)
+    _serve(monkeypatch, httpx.Response(200, content=body))
+
     with pytest.raises(VideoSizeExceededError):
         await doubili_module.download_video("https://example.com/v.mp4")
 
-    monkeypatch.setattr(
-        doubili_module, "download_media", AsyncMock(return_value=BytesIO(b"12345678"))
-    )
-    assert (await doubili_module.download_video("https://example.com/v.mp4")).getvalue() == (
-        b"12345678"
-    )
+    assert body.sent == 3, "超限后不应继续读取"
+
+
+async def test_download_video_rejects_declared_oversize_without_reading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """服务端报的 Content-Length 已经超限时，一个字节都不收。"""
+    import src.plugins.doubili as doubili_module
+    from src.plugins.doubili.exceptions import VideoSizeExceededError
+
+    monkeypatch.setattr(doubili_config(), "MAX_VIDEO_SIZE", 8)
+    body = _StreamBody(b"123456789")
+    _serve(monkeypatch, httpx.Response(200, headers={"Content-Length": "9"}, content=body))
+
+    with pytest.raises(VideoSizeExceededError):
+        await doubili_module.download_video("https://example.com/v.mp4")
+
+    assert body.sent == 0
+
+
+async def test_download_video_accepts_size_at_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.plugins.doubili as doubili_module
+
+    monkeypatch.setattr(doubili_config(), "MAX_VIDEO_SIZE", 8)
+    _serve(monkeypatch, httpx.Response(200, content=_StreamBody(b"1234", b"5678")))
+
+    video = await doubili_module.download_video("https://example.com/v.mp4")
+
+    # 从头可读：图片转码（PIL）是直接 read 这个流的
+    assert video.read() == b"12345678"
+
+
+async def test_download_media_without_limit_reads_everything(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """图片不设上限：MAX_VIDEO_SIZE 只管视频。"""
+    import src.plugins.doubili as doubili_module
+
+    monkeypatch.setattr(doubili_config(), "MAX_VIDEO_SIZE", 8)
+    _serve(monkeypatch, httpx.Response(200, content=_StreamBody(b"x" * 100, b"y" * 100)))
+
+    image = await doubili_module.download_media("https://example.com/1.jpg")
+
+    assert image.getvalue() == b"x" * 100 + b"y" * 100
+
+
+async def test_download_media_raises_on_http_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.plugins.doubili as doubili_module
+
+    _serve(monkeypatch, httpx.Response(403, content=b"forbidden"))
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await doubili_module.download_media("https://example.com/1.jpg")
 
 
 # ---------- 小红书 ----------

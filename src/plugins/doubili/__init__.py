@@ -70,36 +70,60 @@ async def get_redirect_url(url: str, timeout: float = 10.0) -> str:
         return str(response.url)
 
 
-async def download_media(url: str, headers: dict | None = None) -> BytesIO:
+def _size_exceeded(size: int, max_bytes: int) -> VideoSizeExceededError:
+    """``size`` 是服务端报的大小；没报时是中断前已收到的字节数，不是完整大小。"""
+    return VideoSizeExceededError(size / 1024 / 1024, max_bytes / 1024 / 1024)
+
+
+async def download_media(
+    url: str, headers: dict | None = None, max_bytes: int | None = None
+) -> BytesIO:
     """下载媒体文件到内存
+
+    边收边数字节：给了 ``max_bytes`` 时，一超过就断开连接，不会先把整个文件读进内存。
 
     Args:
         url: 媒体文件 URL
         headers: 可选的请求头
+        max_bytes: 大小上限（字节），None 表示不限
 
     Returns:
         包含媒体数据的 BytesIO 对象
+
+    Raises:
+        VideoSizeExceededError: 超过 max_bytes
     """
-    async with AsyncClient(follow_redirects=True, timeout=config.DOWNLOAD_TIMEOUT) as client:
-        response = await client.get(url, headers=headers)
+    buffer = BytesIO()
+    async with (
+        AsyncClient(follow_redirects=True, timeout=config.DOWNLOAD_TIMEOUT) as client,
+        client.stream("GET", url, headers=headers) as response,
+    ):
         response.raise_for_status()
-        return BytesIO(response.content)
+        if max_bytes is not None:
+            # 服务端报了大小且已经超限，就不用开始收了
+            declared = response.headers.get("Content-Length", "")
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise _size_exceeded(int(declared), max_bytes)
+
+        async for chunk in response.aiter_bytes():
+            buffer.write(chunk)
+            if max_bytes is not None and buffer.tell() > max_bytes:
+                raise _size_exceeded(buffer.tell(), max_bytes)
+
+    buffer.seek(0)
+    return buffer
 
 
 async def download_video(url: str, headers: dict | None = None) -> BytesIO:
-    """下载视频并检查大小
+    """下载视频，超过 MAX_VIDEO_SIZE 就中断
 
-    抖音、小红书有的作品下载前拿不到大小，统一在下载后再卡一次，
-    超限的不发：QQ 会把超过 30MB 的视频降级成文件发送。
+    抖音、小红书有的作品下载前拿不到大小，只能下载时卡：收到的字节数一超限就停，
+    不等下完。超限的不发：QQ 会把超过 30MB 的视频降级成文件发送。
 
     Raises:
         VideoSizeExceededError: 视频大小超过 MAX_VIDEO_SIZE
     """
-    video = await download_media(url, headers=headers)
-    size = video.getbuffer().nbytes
-    if size > config.MAX_VIDEO_SIZE:
-        raise VideoSizeExceededError(size / 1024 / 1024, config.MAX_VIDEO_SIZE / 1024 / 1024)
-    return video
+    return await download_media(url, headers=headers, max_bytes=config.MAX_VIDEO_SIZE)
 
 
 # 创建各平台的规则检查函数
