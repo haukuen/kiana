@@ -38,6 +38,10 @@ config: Config = get_plugin_config(Config)
 # QQ 官方每条消息只能带一个媒体文件，多图内容暂时只发第一张。
 MAX_IMAGES_PER_NOTE = 1
 
+# 适配器对超过 10MB 的本地媒体改走分片上传，这条路必须带文件名，没给就用 "default"；
+# 无扩展名时 QQ 把视频显示成名为 default 的文件（issue #43），所以总是显式给 .mp4。
+VIDEO_FILE_NAME = "video.mp4"
+
 
 def get_doubili_failure_message(platform: str, error: DoubiliError) -> str:
     if isinstance(error, VideoSizeExceededError):
@@ -80,6 +84,22 @@ async def download_media(url: str, headers: dict | None = None) -> BytesIO:
         response = await client.get(url, headers=headers)
         response.raise_for_status()
         return BytesIO(response.content)
+
+
+async def download_video(url: str, headers: dict | None = None) -> BytesIO:
+    """下载视频并检查大小
+
+    抖音、小红书有的作品下载前拿不到大小，统一在下载后再卡一次，
+    超限的不发：QQ 会把超过 30MB 的视频降级成文件发送。
+
+    Raises:
+        VideoSizeExceededError: 视频大小超过 MAX_VIDEO_SIZE
+    """
+    video = await download_media(url, headers=headers)
+    size = video.getbuffer().nbytes
+    if size > config.MAX_VIDEO_SIZE:
+        raise VideoSizeExceededError(size / 1024 / 1024, config.MAX_VIDEO_SIZE / 1024 / 1024)
+    return video
 
 
 # 创建各平台的规则检查函数
@@ -156,8 +176,10 @@ async def handle_bilibili_message(event: QQMessageEvent, state: T_State):
             video_data = await bilibili.get_video_stream(avid=int(video_id))
 
         # 2. 下载并发送视频
-        video_bytes = await download_media(video_data["url"], headers=video_data["headers"])
-        await bilibili_matcher.send(MessageSegment.file_video(video_bytes))
+        video_bytes = await download_video(video_data["url"], headers=video_data["headers"])
+        await bilibili_matcher.send(
+            MessageSegment.file_video(video_bytes, file_name=VIDEO_FILE_NAME)
+        )
 
     except DoubiliError as e:
         # 记录详细错误到日志
@@ -247,9 +269,11 @@ async def _send_douyin_images(pic_urls: list[str]) -> None:
 
 async def _send_douyin_video(video_url: str) -> None:
     """发送抖音视频"""
-    video_data = await download_media(video_url, headers=IOS_HEADER)
+    video_data = await download_video(video_url, headers=IOS_HEADER)
     try:
-        await douyin_matcher.finish(MessageSegment.file_video(video_data))
+        await douyin_matcher.finish(
+            MessageSegment.file_video(video_data, file_name=VIDEO_FILE_NAME)
+        )
     except MatcherException:
         raise
     except Exception as e:
@@ -278,6 +302,11 @@ async def handle_douyin_message(event: QQMessageEvent):
 
         if result.video_url and result.duration_ms > config.MAX_VIDEO_DURATION * 1000:
             raise VideoDurationExceededError(result.duration_ms // 1000, config.MAX_VIDEO_DURATION)
+        # 解析时已尽量挑了不超限的码率档；这里仍超限说明最小一档也太大，下载前就拦掉
+        if result.video_url and result.video_size > config.MAX_VIDEO_SIZE:
+            raise VideoSizeExceededError(
+                result.video_size / 1024 / 1024, config.MAX_VIDEO_SIZE / 1024 / 1024
+            )
 
         # 无标题作品(desc 为空)不发送空标题消息，否则 QQ 端会显示「该消息类型暂不支持查看」
         if title := (result.title or "").strip():
@@ -390,8 +419,10 @@ async def _send_xiaohongshu_note(note_info: dict[str, Any]) -> None:
 
     video_url = note_info.get("video_url")
     if video_url:
-        video_data = await download_media(video_url)
-        await xiaohongshu_matcher.send(MessageSegment.file_video(video_data))
+        video_data = await download_video(video_url)
+        await xiaohongshu_matcher.send(
+            MessageSegment.file_video(video_data, file_name=VIDEO_FILE_NAME)
+        )
 
 
 @xiaohongshu_matcher.handle()

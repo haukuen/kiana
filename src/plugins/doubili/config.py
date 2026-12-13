@@ -60,7 +60,11 @@ class Config(BaseModel):
     VIDEO_QUALITY: int = Field(default=64, description="B 站视频清晰度参数（qn）")
 
     # 视频限制
-    MAX_VIDEO_SIZE: int = Field(default=50 * 1024 * 1024, description="最大视频大小（字节）")
+    # QQ 官方视频软限制 30MB，超过会降级成文件发送；文档没说 MB 按 1000 还是 1024 算，留出余量
+    MAX_VIDEO_SIZE: int = Field(
+        default=28 * 1024 * 1024,
+        description="最大视频大小（字节），QQ 视频超过 30MB 会变成文件发送",
+    )
     MAX_VIDEO_DURATION: int = Field(default=300, description="最大视频时长（秒）")
 
     # HTTP 超时配置

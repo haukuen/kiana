@@ -256,8 +256,126 @@ async def test_douyin_titled_video_sends_title_before_video(
         ctx.should_pass_rule()
         ctx.should_call_send(event, "视频标题", bot=bot, result=None, exception=None)
         ctx.should_call_send(
-            event, MessageSegment.file_video(video), bot=bot, result=None, exception=None
+            event,
+            MessageSegment.file_video(video, file_name=doubili_module.VIDEO_FILE_NAME),
+            bot=bot,
+            result=None,
+            exception=None,
         )
+
+
+def test_large_video_upload_keeps_mp4_file_name() -> None:
+    """超过 10MB 的视频走分片上传，文件名不能落到适配器默认的 "default"（issue #43）。"""
+    from nonebot.adapters.qq import Message
+
+    import src.plugins.doubili as doubili_module
+
+    big = b"\0" * (10 * 1024 * 1024 + 1)
+    segment = MessageSegment.file_video(big, file_name=doubili_module.VIDEO_FILE_NAME)
+    media = QQBot._extract_qq_media(Message(segment))
+
+    assert media["file_type"] == 2
+    assert media["file_name"].endswith(".mp4")
+
+
+# ---------- 视频大小（QQ 视频超过 30MB 会被降级成文件，issue #43） ----------
+
+MB = 1024 * 1024
+
+
+def _bit_rate(size: int, url: str, *, h265: bool = False, fmt: str = "mp4") -> dict:
+    """构造一档 aweme_detail.video.bit_rate，字段取自真实接口返回。"""
+    return {
+        "format": fmt,
+        "is_h265": int(h265),
+        "play_addr": {"data_size": size, "url_list": [url]},
+    }
+
+
+def test_pick_video_variant_prefers_largest_h264_within_limit() -> None:
+    """超限的档、dash 分离流都跳过；能放下时 H.264 优先于更大的 H.265。"""
+    from src.plugins.doubili.douyin import pick_video_variant
+
+    video = {
+        "bit_rate": [
+            _bit_rate(49 * MB, "1080p"),
+            _bit_rate(27 * MB, "dash", fmt="dash"),
+            _bit_rate(26 * MB, "h265", h265=True),
+            _bit_rate(25 * MB, "540p"),
+            _bit_rate(19 * MB, "low"),
+        ]
+    }
+
+    assert pick_video_variant(video, 28 * MB) == ("540p", 25 * MB)
+
+
+def test_pick_video_variant_falls_back_to_h265_and_reports_min_size() -> None:
+    from src.plugins.doubili.douyin import pick_video_variant
+
+    only_h265 = {"bit_rate": [_bit_rate(40 * MB, "big"), _bit_rate(20 * MB, "h265", h265=True)]}
+    assert pick_video_variant(only_h265, 28 * MB) == ("h265", 20 * MB)
+
+    # 都超限：url 为空，带回最小一档的大小供提示
+    too_big = {"bit_rate": [_bit_rate(60 * MB, "a"), _bit_rate(40 * MB, "b")]}
+    assert pick_video_variant(too_big, 28 * MB) == ("", 40 * MB)
+
+    # 网页兜底解析没有 bit_rate
+    assert pick_video_variant({}, 28 * MB) == ("", 0)
+
+
+async def test_douyin_oversized_video_is_rejected_before_download(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """每档都超限时不下载、不发文件，直接提示。"""
+    import src.plugins.doubili as doubili_module
+    from src.plugins.doubili import douyin as douyin_module, douyin_matcher
+
+    monkeypatch.setattr(
+        douyin_module,
+        "get_video_info",
+        AsyncMock(
+            return_value=douyin_module.ParseResult(
+                title="",
+                cover_url="",
+                video_url="https://example.com/v.mp4",
+                video_size=doubili_config().MAX_VIDEO_SIZE + 1,
+            )
+        ),
+    )
+    download = AsyncMock()
+    monkeypatch.setattr(doubili_module, "download_media", download)
+    limit_mb = doubili_config().MAX_VIDEO_SIZE / MB
+
+    async with app.test_matcher(douyin_matcher) as ctx:
+        bot = _bot(ctx)
+        event = qh.make_group_event(DOUYIN_LINK)
+
+        ctx.receive_event(bot, event)
+        ctx.should_call_send(
+            event, f"视频大小超过 {limit_mb:.1f}MB，无法发送", bot=bot, result=None, exception=None
+        )
+
+    download.assert_not_awaited()
+
+
+async def test_download_video_rejects_oversized_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """下载前拿不到大小的（小红书、抖音网页兜底），下载后再卡一次。"""
+    import src.plugins.doubili as doubili_module
+    from src.plugins.doubili.exceptions import VideoSizeExceededError
+
+    monkeypatch.setattr(doubili_config(), "MAX_VIDEO_SIZE", 8)
+    monkeypatch.setattr(
+        doubili_module, "download_media", AsyncMock(return_value=BytesIO(b"123456789"))
+    )
+    with pytest.raises(VideoSizeExceededError):
+        await doubili_module.download_video("https://example.com/v.mp4")
+
+    monkeypatch.setattr(
+        doubili_module, "download_media", AsyncMock(return_value=BytesIO(b"12345678"))
+    )
+    assert (await doubili_module.download_video("https://example.com/v.mp4")).getvalue() == (
+        b"12345678"
+    )
 
 
 # ---------- 小红书 ----------

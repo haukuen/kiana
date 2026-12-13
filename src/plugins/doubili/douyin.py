@@ -21,6 +21,7 @@ class ParseResult:
     cover_url: str
     video_url: str = ""
     duration_ms: int = 0
+    video_size: int = 0  # 字节，0 表示接口没给大小
     pic_urls: list[str] | None = None
     dynamic_urls: list[str] | None = None
     author: str = ""
@@ -99,6 +100,40 @@ async def fetch_aweme_detail(video_id: str) -> dict[str, Any]:
     raise ValueError("Web API 请求失败，请稍后重试")
 
 
+def pick_video_variant(video: dict[str, Any], max_size: int) -> tuple[str, int]:
+    """从作品的多档码率里挑一档不超过 max_size 的 mp4
+
+    QQ 官方视频超过 30MB 会被降级成文件发送（issue #43）。抖音同一作品在
+    ``bit_rate`` 里有多档清晰度，每档带准确的 ``data_size``，下载前就能挑。
+    H.265 在 QQ 各端的播放兼容性没验证过，所以优先 H.264，同编码里取最大的一档。
+
+    Args:
+        video: aweme_detail 里的 video 字典
+        max_size: 大小上限（字节）
+
+    Returns:
+        (url, data_size)。没有码率档时返回 ("", 0)；
+        有但都超限时 url 为空、data_size 为最小一档的大小，供调用方提示超限。
+    """
+    variants: list[tuple[int, bool, str]] = []
+    for item in video.get("bit_rate") or []:
+        addr = item.get("play_addr") or {}
+        size = int(addr.get("data_size") or 0)
+        urls = addr.get("url_list") or []
+        # dash 档是分离的音视频流，不能直接当 mp4 发
+        if item.get("format", "mp4") != "mp4" or not size or not urls:
+            continue
+        variants.append((size, bool(item.get("is_h265")), urls[0]))
+
+    if not variants:
+        return "", 0
+    fitting = [v for v in variants if v[0] <= max_size]
+    if not fitting:
+        return "", min(v[0] for v in variants)
+    size, _, url = max(fitting, key=lambda v: (not v[1], v[0]))
+    return url, size
+
+
 class DouyinParser:
     def __init__(self):
         self.ios_headers = IOS_HEADER.copy()
@@ -161,17 +196,22 @@ class DouyinParser:
                 author=data["author"]["nickname"],
             )
 
-        # 获取视频播放地址
-        video_url: str = data["video"]["play_addr"]["url_list"][0].replace("playwm", "play")
-        if video_url:
-            video_url = await get_redirect_url(video_url)
+        video = data["video"]
+        video_url, video_size = pick_video_variant(video, config.MAX_VIDEO_SIZE)
+        if not video_url:
+            # 没有可用的码率档（网页兜底解析不带 bit_rate，或各档都超限），用默认播放地址
+            video_url = video["play_addr"]["url_list"][0].replace("playwm", "play")
+            if video_url:
+                video_url = await get_redirect_url(video_url)
+            video_size = video_size or int(video["play_addr"].get("data_size") or 0)
 
         return ParseResult(
             title=data["desc"],
-            cover_url=data["video"]["cover"]["url_list"][0],
+            cover_url=video["cover"]["url_list"][0],
             video_url=video_url,
             author=data["author"]["nickname"],
-            duration_ms=data.get("video", {}).get("duration", 0) or 0,
+            duration_ms=video.get("duration", 0) or 0,
+            video_size=video_size,
         )
 
     def _format_response(self, text: str) -> dict[str, Any]:
@@ -308,7 +348,8 @@ async def get_video_info(content_type: str, video_id: str) -> ParseResult:
         video_info = await douyin_parser.parse_share_url(share_url)
         logger.info(
             f"获取到视频信息: video_url={video_info.video_url}, "
-            f"duration_ms={video_info.duration_ms}, pic_urls={video_info.pic_urls}"
+            f"duration_ms={video_info.duration_ms}, video_size={video_info.video_size}, "
+            f"pic_urls={video_info.pic_urls}"
         )
 
         return video_info
