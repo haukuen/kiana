@@ -216,16 +216,16 @@ def _fetch_gold_price_sync() -> float | None:
             return None
 
     except httpx.HTTPStatusError as e:
-        logger.error(f"HTTP 状态错误: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"HTTP 状态错误: {e}")
         return None
     except httpx.RequestError as e:
-        logger.error(f"HTTP 请求失败: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"HTTP 请求失败: {e}")
         return None
     except (KeyError, ValueError) as e:
-        logger.error(f"解析金价数据失败: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"解析金价数据失败: {e}")
         return None
     except Exception as e:
-        logger.error(f"获取金价失败（未知错误）: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"获取金价失败（未知错误）: {e}")
         return None
 
 
@@ -416,7 +416,7 @@ async def handle_gold_chart(event: QQMessageEvent, matches: tuple[str, str] = Re
         # QQ 官方的 image() 只接受 URL，本地 PNG 要用 file_image() 走上传接口
         await gold_chart.send(MessageSegment.file_image(image_data))
     except Exception as e:
-        logger.error(f"生成金价走势图失败: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"生成金价走势图失败: {e}")
         await gold_chart.send(get_gold_chart_failure_message())
 
 

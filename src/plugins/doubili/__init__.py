@@ -189,7 +189,7 @@ async def handle_bilibili_message(event: QQMessageEvent, state: T_State):
         raise
     except Exception as e:
         # 记录详细错误到日志（包含堆栈）
-        logger.error(f"处理Bilibili视频失败: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"处理Bilibili视频失败: {e}")
         # 向用户发送友好提示
         await bilibili_matcher.finish("视频处理失败，请稍后重试")
 
@@ -236,7 +236,7 @@ async def _fetch_image_as_jpeg(pic_url: str) -> BytesIO | None:
         out.seek(0)
         return out
     except Exception as e:
-        logger.warning(f"下载或转码图片失败 {pic_url[:80]}: {e}", exc_info=True)
+        logger.opt(exception=True).warning(f"下载或转码图片失败 {pic_url[:80]}: {e}")
         return None
 
 
@@ -263,7 +263,7 @@ async def _send_douyin_images(pic_urls: list[str]) -> None:
         if "timeout" in error_str.lower() or "NetWorkError" in error_str:
             logger.warning(f"发送图片超时，但可能已发送: {e}")
         else:
-            logger.error(f"发送图片失败: {e}", exc_info=True)
+            logger.opt(exception=True).error(f"发送图片失败: {e}")
             await douyin_matcher.finish("图片发送失败")
 
 
@@ -281,7 +281,7 @@ async def _send_douyin_video(video_url: str) -> None:
         if "timeout" in error_str.lower() or "NetWorkError" in error_str:
             logger.warning(f"发送视频超时，但可能已发送: {e}")
         else:
-            logger.error(f"发送视频失败: {e}", exc_info=True)
+            logger.opt(exception=True).error(f"发送视频失败: {e}")
             await douyin_matcher.finish("视频发送失败")
 
 
@@ -328,7 +328,7 @@ async def handle_douyin_message(event: QQMessageEvent):
     except MatcherException:
         raise
     except Exception as e:
-        logger.error(f"处理抖音视频失败: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"处理抖音视频失败: {e}")
         await douyin_matcher.finish("视频处理失败，请稍后重试")
 
 
@@ -354,14 +354,14 @@ async def _process_xiaohongshu_url(jump_url: str) -> str:
                 logger.warning(f"小红书短链接过长: {len(jump_url)} 字符")
                 return ""
         except Exception as e:
-            logger.warning(f"小红书短链接解析异常: {jump_url} - {e}", exc_info=True)
+            logger.opt(exception=True).warning(f"小红书短链接解析异常: {jump_url} - {e}")
             return ""
 
         # 使用工具函数解析短链接
         try:
             jump_url = await get_redirect_url(jump_url, timeout=10.0)
         except Exception as e:
-            logger.warning(f"小红书短链接重定向失败: {jump_url} - {e}", exc_info=True)
+            logger.opt(exception=True).warning(f"小红书短链接重定向失败: {jump_url} - {e}")
             return ""
 
     # 提取笔记ID
@@ -452,6 +452,6 @@ async def handle_xiaohongshu_message(event: QQMessageEvent, state: T_State):
         raise
     except Exception as e:
         # 记录详细错误到日志（包含堆栈）
-        logger.error(f"处理小红书笔记失败: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"处理小红书笔记失败: {e}")
         # 向用户发送友好提示
         await xiaohongshu_matcher.finish("内容处理失败，请稍后重试")

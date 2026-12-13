@@ -128,7 +128,7 @@ def format_fund_info(fund_code: str, fund_data: dict) -> str | None:
         return "\n".join(info_lines)
 
     except Exception as e:
-        logger.error(f"格式化基金信息失败 [{fund_code}]: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"格式化基金信息失败 [{fund_code}]: {e}")
         return None
 
 
@@ -162,5 +162,5 @@ def format_fund_holdings(fund_code: str, holdings_data: dict) -> str | None:
         return "\n".join(info_lines)
 
     except Exception as e:
-        logger.error(f"格式化基金持仓信息失败 [{fund_code}]: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"格式化基金持仓信息失败 [{fund_code}]: {e}")
         return None

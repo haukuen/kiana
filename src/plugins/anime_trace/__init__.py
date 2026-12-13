@@ -66,7 +66,7 @@ async def handle_anime_trace(
             logger.info(f"尝试发送视频: {result['video_url']}")
             await bot.send(event, MessageSegment.video(result["video_url"]))
     except Exception as e:
-        logger.error(f"处理图片时发生错误: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"处理图片时发生错误: {e}")
         await bot.send(event, get_anime_trace_failure_message(e))
 
 
@@ -98,18 +98,18 @@ async def process_image(image_url: str) -> dict:
         return parse_api_result(result)
 
     except HTTPStatusError as e:
-        logger.error(f"HTTP错误: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"HTTP错误: {e}")
         raise APIRequestError(f"API请求失败 (HTTP {e.response.status_code})") from e
     except RequestError as e:
-        logger.error(f"请求错误: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"请求错误: {e}")
         raise APIRequestError("网络请求失败，请检查网络连接") from e
     except json.JSONDecodeError as e:
-        logger.error(f"JSON解析错误: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"JSON解析错误: {e}")
         raise APIResponseError("API返回的数据格式不正确") from e
     except AnimeTraceError:
         raise
     except Exception as e:
-        logger.error(f"处理图片时发生未知错误: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"处理图片时发生未知错误: {e}")
         raise APIResponseError(f"处理图片时发生未知错误: {e!s}") from e
 
 
@@ -139,7 +139,7 @@ async def download_image(image_url: str) -> bytes:
             response.raise_for_status()
             return response.content
     except Exception as e:
-        logger.error(f"下载图片失败: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"下载图片失败: {e}")
         raise ImageDownloadError(f"下载图片失败: {e!s}") from e
 
 
@@ -168,7 +168,7 @@ async def upload_image_to_api(image_content: bytes) -> dict:
 
         return response.json()
     except Exception as e:
-        logger.error(f"上传图片失败: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"上传图片失败: {e}")
         raise APIRequestError(f"上传图片失败: {e!s}") from e
 
 

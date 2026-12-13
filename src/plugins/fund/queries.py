@@ -119,5 +119,5 @@ async def query_by_code_type(code: str, code_type: CodeType) -> tuple[str | None
         return None, None
 
     except Exception as e:
-        logger.error(f"查询{code_type.value}数据时发生错误 [{code}]: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"查询{code_type.value}数据时发生错误 [{code}]: {e}")
         return None, None

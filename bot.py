@@ -25,10 +25,12 @@ def _error_and_above_filter(record) -> bool:
 
 
 # 添加新的日志处理器
+# diagnose 一律关闭（loguru 默认是开的）：它会把堆栈里每个局部变量的值写进日志，
+# 请求头里的 cookie、token 也会跟着落盘。
 logger.add(
     sys.stdout,
     level=0,
-    diagnose=True,
+    diagnose=False,
     format="<g>{time:MM-DD HH:mm:ss}</g> [<lvl>{level}</lvl>] <c><u>{name}</u></c> | {message}",
     filter=default_filter,
 )
@@ -37,6 +39,7 @@ logger.add(
 logger.add(
     "log/info_{time:YYYY-MM-DD}.log",
     level="INFO",
+    diagnose=False,
     format=default_format,
     filter=_info_warning_filter,
     rotation="00:00",
@@ -45,6 +48,7 @@ logger.add(
 logger.add(
     "log/debug_{time:YYYY-MM-DD}.log",
     level="DEBUG",
+    diagnose=False,
     format=default_format,
     filter=_debug_only_filter,
     rotation="00:00",
@@ -53,6 +57,7 @@ logger.add(
 logger.add(
     "log/error_{time:YYYY-MM-DD}.log",
     level="ERROR",
+    diagnose=False,
     format=default_format,
     filter=_error_and_above_filter,
     rotation="00:00",

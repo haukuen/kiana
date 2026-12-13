@@ -183,7 +183,7 @@ async def get_fund_data(fund_code: str) -> dict:
             "success": True,
         }
     except Exception as e:
-        logger.error(f"获取场外基金数据失败 [{fund_code}]: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"获取场外基金数据失败 [{fund_code}]: {e}")
         return {"success": False, "error": str(e)}
 
 
@@ -208,5 +208,5 @@ async def get_fund_holdings(fund_code: str) -> dict:
             "success": True,
         }
     except Exception as e:
-        logger.error(f"获取基金持仓数据失败 [{fund_code}]: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"获取基金持仓数据失败 [{fund_code}]: {e}")
         return {"success": False, "error": str(e)}

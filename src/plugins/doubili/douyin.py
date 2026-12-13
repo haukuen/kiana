@@ -169,7 +169,7 @@ class DouyinParser:
         except VideoFetchError:
             raise
         except Exception as e:
-            logger.error(f"解析抖音视频失败: {e}", exc_info=True)
+            logger.opt(exception=True).error(f"解析抖音视频失败: {e}")
             raise VideoFetchError(f"获取视频信息失败: {e!s}") from e
 
     async def parse_video(self, url: str) -> ParseResult:
@@ -269,7 +269,7 @@ class DouyinParser:
             try:
                 return await self.parse_video(url)
             except Exception as e:
-                logger.warning(f"解析失败 {url[:60]}, error: {e}", exc_info=True)
+                logger.opt(exception=True).warning(f"解析失败 {url[:60]}, error: {e}")
                 continue
         raise VideoFetchError("作品已删除，或资源直链获取失败, 请稍后再试")
 
@@ -291,7 +291,7 @@ class DouyinParser:
             data = self._format_response(text)
             return await self._parse_item(data)
         except Exception as e:
-            logger.error(f"解析抖音视频失败: {e}", exc_info=True)
+            logger.opt(exception=True).error(f"解析抖音视频失败: {e}")
             raise VideoFetchError(f"解析抖音视频失败: {e!s}") from e
 
 
@@ -356,5 +356,5 @@ async def get_video_info(content_type: str, video_id: str) -> ParseResult:
     except VideoFetchError:
         raise
     except Exception as e:
-        logger.error(f"解析抖音视频失败: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"解析抖音视频失败: {e}")
         raise VideoFetchError(f"获取视频信息失败: {e!s}") from e

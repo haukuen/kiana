@@ -241,7 +241,7 @@ async def handle_fund_query(bot: QQBot, event: QQMessageEvent) -> None:
     except MatcherException:
         return
     except Exception as e:
-        logger.error(f"处理查询请求失败 [{code}]: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"处理查询请求失败 [{code}]: {e}")
         # 静默失败，不发送任何消息
 
 
@@ -318,4 +318,4 @@ async def handle_holdings_button(bot: QQBot, event: InteractionCreateEvent) -> N
     except MatcherException:
         return
     except Exception as e:
-        logger.error(f"处理十大重仓股按钮失败 [{code}]: {e}", exc_info=True)
+        logger.opt(exception=True).error(f"处理十大重仓股按钮失败 [{code}]: {e}")
