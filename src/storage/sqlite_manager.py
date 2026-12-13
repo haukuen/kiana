@@ -6,6 +6,7 @@ import asyncio
 import os
 import sqlite3
 from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,10 @@ class SQLiteManager:
         self._conn.execute("PRAGMA foreign_keys=ON;")
 
         self._lock = asyncio.Lock()
+        # 独占一个线程，不用事件循环的默认线程池：默认池全进程共用（asyncio.to_thread、
+        # DNS 解析都在里面），被别处的慢调用占满时，每条消息都要做的写库会跟着排队，
+        # 整个 bot 就卡住了。
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kiana-sqlite")
 
     @property
     def path(self) -> Path:
@@ -62,13 +67,20 @@ class SQLiteManager:
 
     async def close(self) -> None:
         async with self._lock:
-            self._conn.close()
+            self._dispose()
+
+    def _dispose(self) -> None:
+        """关闭连接并回收专用线程。"""
+        self._conn.close()
+        self._executor.shutdown(wait=False)
 
     async def _run(self, sql: str, params: Sequence[Any] | None, fetch_kind: str | None) -> Any:
         args = tuple(params) if params is not None else ()
         loop = asyncio.get_running_loop()
         async with self._lock:
-            return await loop.run_in_executor(None, self._execute_sync, sql, args, fetch_kind)
+            return await loop.run_in_executor(
+                self._executor, self._execute_sync, sql, args, fetch_kind
+            )
 
     def _execute_sync(self, sql: str, params: tuple[Any, ...], fetch_kind: str | None) -> Any:
         cursor = self._conn.execute(sql, params)
@@ -98,6 +110,6 @@ def get_db() -> SQLiteManager:
     if SQLiteManager._instance is None:
         SQLiteManager._instance = SQLiteManager(db_path)
     elif SQLiteManager._instance.path != db_path:
-        SQLiteManager._instance._conn.close()
+        SQLiteManager._instance._dispose()
         SQLiteManager._instance = SQLiteManager(db_path)
     return SQLiteManager._instance

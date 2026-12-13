@@ -11,12 +11,18 @@
 
 都是国内接口，一律直连：开发机常配境外代理（``HTTPS_PROXY``），绕到境外反而连不上或变慢。
 腾讯请求用 ``trust_env=False``；akshare 内部用 requests，只能靠 ``NO_PROXY`` 把域名排除掉。
+
+akshare 是同步库，放在专用线程池里跑并限时等待，见 :func:`_call_akshare`。
 """
 
 import asyncio
+import functools
 import os
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 import akshare as ak
 import httpx
@@ -27,6 +33,14 @@ from .market_rules import infer_stock_market
 
 TENCENT_KLINE_URL = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
 REQUEST_TIMEOUT = 8.0
+
+AKSHARE_TIMEOUT = 10.0
+"""单次 akshare 调用最多等多久（秒）；正常耗时不到 1 秒。"""
+
+# 不用 asyncio.to_thread 的默认线程池：东方财富的两个接口（净值、持仓）在 akshare 里
+# 发请求不带超时，也没有参数可传，连接挂住时线程收不回来。挂在专用池里最多拖慢场外基金
+# 查询；挂在默认池里会占掉全进程共用的线程，其他功能跟着卡住。
+_akshare_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kiana-akshare")
 
 # 科创板：腾讯的成交量单位是「股」，其余板块是「手」
 _STAR_MARKET_PREFIXES = ("sh688", "sh689")
@@ -151,23 +165,44 @@ async def get_market_quote(code: str, days: int) -> MarketQuote | None:
     return quote
 
 
+async def _call_akshare[T](func: Callable[..., T], **kwargs: Any) -> T:
+    """在专用线程池里调用 akshare 的同步函数，最多等 ``AKSHARE_TIMEOUT`` 秒
+
+    Args:
+        func: akshare 函数
+        **kwargs: 传给它的参数
+
+    Returns:
+        函数返回值
+
+    Raises:
+        TimeoutError: 超时。还在排队的调用会被撤销；已经在跑的线程停不下来，
+            只是不再等它
+    """
+    loop = asyncio.get_running_loop()
+    future = loop.run_in_executor(_akshare_executor, functools.partial(func, **kwargs))
+    return await asyncio.wait_for(future, timeout=AKSHARE_TIMEOUT)
+
+
 async def get_fund_data(fund_code: str) -> dict:
     """获取基金数据,包括基本信息、业绩和净值信息"""
     try:
-        # 获取基金基本信息
-        basic_info_df = await asyncio.to_thread(ak.fund_individual_basic_info_xq, symbol=fund_code)
+        # 获取基金基本信息。雪球的两个接口支持 timeout，传进去线程才会真的按时返回
+        basic_info_df = await _call_akshare(
+            ak.fund_individual_basic_info_xq, symbol=fund_code, timeout=AKSHARE_TIMEOUT
+        )
 
         if basic_info_df.empty or len(basic_info_df) == 0:
             logger.debug(f"未找到场外基金 {fund_code} 的基本信息")
             return {"success": False, "error": "未找到基金信息"}
 
         # 获取基金业绩数据
-        achievement_df = await asyncio.to_thread(
-            ak.fund_individual_achievement_xq, symbol=fund_code
+        achievement_df = await _call_akshare(
+            ak.fund_individual_achievement_xq, symbol=fund_code, timeout=AKSHARE_TIMEOUT
         )
 
         # 获取基金净值数据
-        nav_df = await asyncio.to_thread(
+        nav_df = await _call_akshare(
             ak.fund_open_fund_info_em, symbol=fund_code, indicator="单位净值走势"
         )
 
@@ -182,6 +217,9 @@ async def get_fund_data(fund_code: str) -> dict:
             "nav": nav_df,
             "success": True,
         }
+    except TimeoutError:
+        logger.warning(f"获取场外基金数据超时 [{fund_code}]（{AKSHARE_TIMEOUT:g}s）")
+        return {"success": False, "error": "请求超时"}
     except Exception as e:
         logger.opt(exception=True).error(f"获取场外基金数据失败 [{fund_code}]: {e}")
         return {"success": False, "error": str(e)}
@@ -195,7 +233,7 @@ async def get_fund_holdings(fund_code: str) -> dict:
 
         # 年初时最新披露季度通常仍属于上一年，当前年份为空时回退到上一年。
         for year in (current_year, current_year - 1):
-            holdings_df = await asyncio.to_thread(
+            holdings_df = await _call_akshare(
                 ak.fund_portfolio_hold_em, symbol=fund_code, date=str(year)
             )
             if not holdings_df.empty:
@@ -207,6 +245,9 @@ async def get_fund_holdings(fund_code: str) -> dict:
             "holdings": holdings_df,
             "success": True,
         }
+    except TimeoutError:
+        logger.warning(f"获取基金持仓数据超时 [{fund_code}]（{AKSHARE_TIMEOUT:g}s）")
+        return {"success": False, "error": "请求超时"}
     except Exception as e:
         logger.opt(exception=True).error(f"获取基金持仓数据失败 [{fund_code}]: {e}")
         return {"success": False, "error": str(e)}

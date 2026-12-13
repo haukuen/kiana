@@ -347,6 +347,52 @@ def test_akshare_domains_bypass_proxy():
 
 
 @pytest.mark.parametrize(
+    ("akshare_func", "query", "expected_kwargs"),
+    [
+        (
+            "fund_individual_basic_info_xq",
+            "get_fund_data",
+            # 雪球的接口支持 timeout，要传进去，线程才会按时返回
+            {"symbol": "002170", "timeout": 0.2},
+        ),
+        ("fund_portfolio_hold_em", "get_fund_holdings", None),
+    ],
+)
+async def test_hung_akshare_call_times_out_off_the_default_executor(
+    monkeypatch: pytest.MonkeyPatch, akshare_func: str, query: str, expected_kwargs: dict | None
+):
+    """akshare 的请求挂住时限时返回失败，而且跑在专用线程池里。
+
+    东方财富的接口在 akshare 里不带超时；要是跑在 asyncio.to_thread 的默认线程池里，
+    挂住几个就会把全进程共用的线程占光。
+    """
+    import asyncio
+    import threading
+
+    from src.plugins.fund import data_fetcher
+
+    release = threading.Event()
+    seen: dict = {}
+
+    def hang(**kwargs):
+        seen["thread"] = threading.current_thread().name
+        seen["kwargs"] = kwargs
+        release.wait(timeout=10)
+
+    monkeypatch.setattr(data_fetcher, "AKSHARE_TIMEOUT", 0.2)
+    monkeypatch.setattr(data_fetcher.ak, akshare_func, hang)
+    try:
+        result = await asyncio.wait_for(getattr(data_fetcher, query)("002170"), timeout=5)
+    finally:
+        release.set()
+
+    assert result == {"success": False, "error": "请求超时"}
+    assert seen["thread"].startswith("kiana-akshare")
+    if expected_kwargs is not None:
+        assert seen["kwargs"] == expected_kwargs
+
+
+@pytest.mark.parametrize(
     ("code", "code_type", "expected_price", "expected_change"),
     [
         ("002240.SZ", "STOCK", "最新价: 17.81", "涨跌幅: -0.50% (-0.09)"),
