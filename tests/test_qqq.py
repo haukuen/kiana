@@ -75,22 +75,121 @@ async def _fake_quote():
     )
 
 
-def test_parse_tencent_quote():
-    """测试腾讯行情文本解析"""
-    from src.plugins.qqq import _parse_tencent_quote
+def _minute_payload(pandata: object = "") -> dict:
+    """构造腾讯分时接口返回（qt 字段位置同 qt.gtimg.cn）"""
+    fields = ["delay", "纳指100ETF-Invesco", "QQQ.OQ", "640.57", "632.60", "633.65"]
+    fields += ["0"] * 24
+    fields += ["2026-12-11 16:00:02", "7.97", "1.26", "645.28", "631.68", "USD"]
+    return {
+        "code": 0,
+        "data": {
+            "usQQQ.OQ": {
+                "data": {"data": ["1600 640.57 54955567"], "date": "20261211"},
+                "qt": {"usQQQ.OQ": fields, "v_usDJI": ["200", "道琼斯"]},
+                "pandata": pandata,
+            }
+        },
+    }
 
-    fields = ["200", "纳指100ETF-Invesco", "QQQ.OQ", "732.07", "723.70", "725.15"]
-    fields += ["0"] * 23
-    fields += ["", "2026-08-13 16:00:01", "8.37", "1.16", "733.96", "724.03", "USD"]
-    content = f'v_usQQQ="{"~".join(fields)}";'
 
-    quote = _parse_tencent_quote(content.encode("gbk"))
-    assert quote is not None, "腾讯行情解析不应返回 None"
+_AFTER_HOURS = {
+    "last": "642.32",
+    "pct": "0.27",
+    "netchange": "1.75",
+    "time": "2026-12-11 20:01:00",
+    "tag": "after",
+}
+
+
+def test_parse_tencent_minute_regular_session():
+    """常规时段：没有盘外行情。"""
+    from src.plugins.qqq import _parse_tencent_minute
+
+    quote = _parse_tencent_minute(_minute_payload())
+
+    assert quote is not None
     assert quote.name == "纳斯达克100ETF", "显示名应统一为纳斯达克100ETF"
-    assert quote.price == 732.07
-    assert quote.percent == 1.16
-    assert quote.change == 8.37
-    assert quote.prev_close == 723.70
+    assert (quote.price, quote.change, quote.percent, quote.prev_close) == (
+        640.57,
+        7.97,
+        1.26,
+        632.60,
+    )
+    assert quote.ext_label is None
+    assert quote.format_message() == "640.57（+1.26%）"
+
+
+def test_parse_tencent_minute_after_hours():
+    """盘后：常规时段报价停在收盘价，盘后最新价从 pandata 取（2026-12-11 实测数据）。"""
+    from src.plugins.qqq import _parse_tencent_minute
+
+    quote = _parse_tencent_minute(_minute_payload(_AFTER_HOURS))
+
+    assert quote is not None
+    assert (quote.ext_label, quote.ext_price, quote.ext_percent) == ("盘后", 642.32, 0.27)
+    assert quote.format_message() == "640.57（+1.26%） 盘后 642.32（+0.27%）"
+
+
+def test_parse_tencent_minute_pre_market():
+    from src.plugins.qqq import _parse_tencent_minute
+
+    pre = {"last": "638.10", "pct": "-0.38", "time": "2026-12-14 08:30:00", "tag": "pre"}
+    quote = _parse_tencent_minute(_minute_payload(pre))
+
+    assert quote is not None
+    assert quote.format_message() == "640.57（+1.26%） 盘前 638.10（-0.38%）"
+
+
+@pytest.mark.parametrize(
+    "pandata",
+    [
+        # 比常规时段报价旧：开盘后 pandata 还留着上一时段的数据，不能显示
+        {**_AFTER_HOURS, "time": "2026-12-11 15:59:00"},
+        {**_AFTER_HOURS, "tag": "unknown"},
+        {**_AFTER_HOURS, "last": "0"},
+        {**_AFTER_HOURS, "last": "--"},
+        {"tag": "after"},
+        [],
+        None,
+    ],
+)
+def test_parse_tencent_minute_ignores_stale_or_bad_extended(pandata):
+    from src.plugins.qqq import _parse_tencent_minute
+
+    quote = _parse_tencent_minute(_minute_payload(pandata))
+
+    assert quote is not None
+    assert quote.ext_label is None
+
+
+def test_parse_tencent_minute_unknown_symbol():
+    from src.plugins.qqq import _parse_tencent_minute
+
+    assert _parse_tencent_minute({"code": 0, "data": {}}) is None
+    payload = _minute_payload()
+    payload["data"]["usQQQ.OQ"]["qt"]["usQQQ.OQ"] = []
+    assert _parse_tencent_minute(payload) is None
+
+
+@pytest.mark.asyncio
+async def test_fetch_qqq_quote_ignores_env_proxy():
+    """国内接口直连，不读 HTTPS_PROXY。"""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from src.plugins.qqq import TENCENT_MINUTE_URL, fetch_qqq_quote
+
+    response = MagicMock()
+    response.json.return_value = _minute_payload(_AFTER_HOURS)
+    client = AsyncMock()
+    client.get.return_value = response
+    client.__aenter__.return_value = client
+    with patch("src.plugins.qqq.httpx.AsyncClient", return_value=client) as client_cls:
+        quote = await fetch_qqq_quote()
+
+    assert quote is not None
+    assert client_cls.call_args.kwargs["trust_env"] is False
+    assert client.get.call_args.args[0] == TENCENT_MINUTE_URL
+    assert client.get.call_args.kwargs["params"] == {"code": "usQQQ.OQ"}
 
 
 def test_format_message_is_compact():

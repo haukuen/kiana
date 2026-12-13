@@ -20,9 +20,18 @@ __plugin_meta__ = PluginMetadata(
     config=Config,
 )
 
-TENCENT_QUOTE_URL = "https://qt.gtimg.cn/q=usQQQ"
+# 用分时接口而不是 qt.gtimg.cn/q=usQQQ：后者只有常规时段（美东 9:30-16:00），
+# 盘前盘后一直停在收盘价；分时接口的 pandata 带盘前/盘后最新价。
+TENCENT_MINUTE_URL = "https://web.ifzq.gtimg.cn/appstock/app/UsMinute/query"
+SYMBOL = "usQQQ.OQ"
 REQUEST_TIMEOUT = 5.0
 DISPLAY_NAME = "纳斯达克100ETF"
+
+# pandata.tag → 显示名。"after" 已于 2026-12-11 盘后实测。
+# TODO: 盘前的 "pre" 是推测，还没实测。工作日美东盘前（北京时间冬令时 17:00-22:30，
+#  夏令时 16:00-21:30）请求一次 UsMinute，确认 pandata.tag 的实际取值和 time 是否为美东时间；
+#  不对就改这里。tag 对不上时盘前价格不显示，日志会记「QQQ 未知的盘外时段标记」。
+_SESSION_LABELS = {"pre": "盘前", "after": "盘后"}
 
 config: Config = get_plugin_config(Config)
 
@@ -53,10 +62,21 @@ class QQQQuote:
     high: float
     low: float
     prev_close: float
+    ext_label: str | None = None
+    """盘前/盘后，没有盘外行情时为 None"""
+    ext_price: float = 0.0
+    ext_percent: float = 0.0
+    """相对常规时段收盘价的涨跌幅"""
 
     def format_message(self) -> str:
-        pct_sign = "+" if self.percent >= 0 else ""
-        return f"{self.price:.2f}（{pct_sign}{self.percent:.2f}%）"
+        message = f"{self.price:.2f}（{_signed_pct(self.percent)}）"
+        if self.ext_label:
+            message += f" {self.ext_label} {self.ext_price:.2f}（{_signed_pct(self.ext_percent)}）"
+        return message
+
+
+def _signed_pct(value: float) -> str:
+    return f"{'+' if value >= 0 else ''}{value:.2f}%"
 
 
 class CooldownManager:
@@ -77,15 +97,41 @@ class CooldownManager:
 cooldown_manager = CooldownManager()
 
 
-def _parse_tencent_quote(content: bytes) -> QQQQuote | None:
-    """解析腾讯行情返回"""
+def _parse_extended(pandata: object, regular_time: str) -> tuple[str, float, float] | None:
+    """解析盘前/盘后行情，返回 (显示名, 价格, 涨跌幅)
+
+    只有比常规时段报价更新的才算数：常规时段开盘后 pandata 可能还留着上一时段的数据。
+    两个时间都是美东时间 ``YYYY-MM-DD HH:MM:SS``，可以直接按字符串比较。
+    """
+    if not isinstance(pandata, dict):
+        return None
+    label = _SESSION_LABELS.get(pandata.get("tag", ""))
+    if label is None:
+        if pandata.get("tag"):
+            logger.info(f"QQQ 未知的盘外时段标记: {pandata}")
+        return None
+    if str(pandata.get("time", "")) <= regular_time:
+        return None
     try:
-        text = content.decode("gbk", errors="replace")
-        body = text.split('="', 1)[1].strip('";')
-        fields = body.split("~")
-        if len(fields) < 35 or not fields[3]:
-            return None
-        return QQQQuote(
+        price = float(pandata["last"])
+        percent = float(pandata["pct"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if price <= 0:
+        return None
+    return label, price, percent
+
+
+def _parse_tencent_minute(payload: dict) -> QQQQuote | None:
+    """解析腾讯分时接口返回
+
+    ``qt`` 与 qt.gtimg.cn 的字段位置相同：3 现价 4 昨收 5 今开 30 时间 31 涨跌
+    32 涨跌幅 33 最高 34 最低。
+    """
+    try:
+        data = payload["data"][SYMBOL]
+        fields = data["qt"][SYMBOL]
+        quote = QQQQuote(
             name=DISPLAY_NAME,
             price=float(fields[3]),
             change=float(fields[31]),
@@ -95,21 +141,27 @@ def _parse_tencent_quote(content: bytes) -> QQQQuote | None:
             low=float(fields[34]),
             prev_close=float(fields[4]),
         )
-    except (IndexError, ValueError):
+    except (KeyError, IndexError, TypeError, ValueError):
         return None
+
+    extended = _parse_extended(data.get("pandata"), fields[30])
+    if extended is not None:
+        quote.ext_label, quote.ext_price, quote.ext_percent = extended
+    return quote
 
 
 async def fetch_qqq_quote() -> QQQQuote | None:
-    """获取 QQQ 行情"""
-    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
+    """获取 QQQ 行情（含盘前/盘后）"""
+    # 国内接口直连，不绕环境变量里的境外代理
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, trust_env=False) as client:
         try:
-            response = await client.get(TENCENT_QUOTE_URL)
+            response = await client.get(TENCENT_MINUTE_URL, params={"code": SYMBOL})
             response.raise_for_status()
-            quote = _parse_tencent_quote(response.content)
+            quote = _parse_tencent_minute(response.json())
             if quote is not None:
                 return quote
             logger.warning("腾讯行情解析失败")
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, ValueError) as e:
             logger.warning(f"腾讯行情请求失败: {e}")
 
     return None
