@@ -2,10 +2,10 @@
 
 from typing import Any
 
-import pandas as pd
 from nonebot import logger
 
-from .data_fetcher import get_stock_name
+from .code_identifier import CodeType
+from .data_fetcher import MarketQuote
 from .runtime import get_plugin_config_cached
 
 
@@ -23,331 +23,58 @@ def _get_config_value(attr_name: str, default_value: Any) -> Any:
 DEFAULT_DISPLAY_RECENT_DAYS = 5
 
 
-def _extract_price_data(latest: pd.Series, previous: pd.Series | None) -> dict | None:
-    """提取并计算价格数据
+def _format_volume(value: float) -> str:
+    """成交量/成交额用「万」「亿」显示，比一长串原始数字好读"""
+    if value >= 1e8:
+        return f"{value / 1e8:.2f}亿"
+    if value >= 1e4:
+        return f"{value / 1e4:.2f}万"
+    return f"{value:.0f}"
+
+
+def _signed(value: float, digits: int) -> str:
+    return f"+{value:.{digits}f}" if value > 0 else f"{value:.{digits}f}"
+
+
+def format_market_quote(code: str, code_type: CodeType, quote: MarketQuote) -> str:
+    """格式化场内标的（个股/ETF/LOF/指数）行情文本
 
     Args:
-        latest: 最新交易日数据
-        previous: 前一交易日数据
+        code: 用户输入的代码，原样显示
+        code_type: 代码类型，决定价格精度和措辞
+        quote: 行情数据
 
     Returns:
-        包含价格信息的字典，如果数据异常则返回 None
+        格式化后的信息文本
     """
-    try:
-        latest_price = float(latest.get("close") or 0)
-        open_price = float(latest.get("open") or 0)
-        high = float(latest.get("high") or 0)
-        low = float(latest.get("low") or 0)
+    is_index = code_type == CodeType.INDEX
+    # 场内基金报价到 0.001 元，个股和指数 2 位
+    digits = 3 if code_type in (CodeType.ETF, CodeType.LOF) else 2
+    price_label = "最新点位" if is_index else "最新价"
 
-        # 计算涨跌幅和涨跌额
-        if previous is not None:
-            previous_close = float(previous.get("close") or 0)
-            change_amount = latest_price - previous_close
-            change_pct = (change_amount / previous_close * 100) if previous_close != 0 else 0
-        else:
-            change_amount = 0
-            change_pct = 0
-
-        return {
-            "latest_price": latest_price,
-            "open_price": open_price,
-            "high": high,
-            "low": low,
-            "change_amount": change_amount,
-            "change_pct": change_pct,
-        }
-    except (ValueError, TypeError) as e:
-        logger.error(f"数据转换失败: {e}")
-        return None
-
-
-def _build_index_info_header(
-    index_code: str, index_data: dict, price_data: dict, latest: pd.Series
-) -> list[str]:
-    """构建指数信息头部
-
-    Args:
-        index_code: 指数代码
-        index_data: 指数数据字典
-        price_data: 价格数据字典
-        latest: 最新交易日数据
-
-    Returns:
-        信息行列表
-    """
-    # 指数名称映射
-    index_names = {
-        "sh000001": "上证指数",
-        "sz399001": "深证成指",
-        "sh000300": "沪深300",
-        "sz399006": "创业板指",
-        "sz399005": "中小板指",
-        "sh000016": "上证50",
-        "sz399102": "创业板综",
-    }
-    symbol = index_data.get("symbol", "")
-    index_name = index_names.get(symbol, f"指数 {index_code}")
-
-    volume = latest.get("volume", "N/A")
-    amount = latest.get("amount", "N/A")
-    date_str = latest.get("date", "")
-
-    # 构建信息文本
     info_lines = [
-        index_name,
-        f"代码: {index_code}",
+        quote.name,
+        f"代码: {code}",
         "",
-        f"最新点位: {price_data['latest_price']:.2f}",
+        f"{price_label}: {quote.price:.{digits}f}",
+        f"涨跌幅: {_signed(quote.change_pct, 2)}% ({_signed(quote.change, digits)})",
+        f"今开: {quote.open:.{digits}f}  最高: {quote.high:.{digits}f}  最低: {quote.low:.{digits}f}",
+        f"成交量: {_format_volume(quote.volume)}手",
+        f"成交额: {_format_volume(quote.amount)}",
+        "",
+        "最近交易日涨跌:",
     ]
 
-    # 添加涨跌幅信息
-    change_pct = price_data["change_pct"]
-    change_amount = price_data["change_amount"]
-    if change_pct > 0:
-        info_lines.append(f"涨跌幅: +{change_pct:.2f}% (+{change_amount:.2f})")
-    else:
-        info_lines.append(f"涨跌幅: {change_pct:.2f}% ({change_amount:.2f})")
-
-    info_lines.extend(
-        [
-            f"今开: {price_data['open_price']:.2f}  最高: {price_data['high']:.2f}  最低: {price_data['low']:.2f}",
-            f"成交量: {volume}",
-            f"成交额: {amount}",
-            f"日期: {date_str}",
-            "",
-            "最近交易日涨跌:",
-        ]
-    )
-
-    return info_lines
-
-
-def _add_recent_changes(info_lines: list[str], hist_df: pd.DataFrame) -> None:
-    """添加最近交易日涨跌幅信息
-
-    Args:
-        info_lines: 信息行列表（就地修改）
-        hist_df: 历史数据
-    """
     display_days = _get_config_value("fund_display_recent_days", DEFAULT_DISPLAY_RECENT_DAYS)
-    recent_hist = hist_df.tail(display_days).iloc[::-1]
+    recent = quote.history.dropna(subset=["涨跌幅"]).tail(display_days).iloc[::-1]
+    for _, row in recent.iterrows():
+        info_lines.append(f"{row['日期']}: {_signed(row['涨跌幅'], 2)}% ({row['收盘']:.{digits}f})")
 
-    for i, (_, row) in enumerate(recent_hist.iterrows()):
-        try:
-            date_str = row.get("date", "")
-            close_price = float(row.get("close", 0))
-
-            # 计算当日涨跌幅
-            if i < len(recent_hist) - 1:
-                prev_close = float(recent_hist.iloc[i + 1].get("close", 0))
-                daily_change = (
-                    (close_price - prev_close) / prev_close * 100 if prev_close != 0 else 0
-                )
-            else:
-                daily_change = 0
-
-            change_sign = "+" if daily_change > 0 else ""
-            info_lines.append(f"{date_str}: {change_sign}{daily_change:.2f}% ({close_price:.2f})")
-        except (ValueError, TypeError):
-            continue
+    return "\n".join(info_lines)
 
 
-def format_index_info(index_code: str, index_data: dict) -> str:
-    """格式化指数信息文本
-
-    Args:
-        index_code: 指数代码
-        index_data: 指数数据字典
-
-    Returns:
-        格式化后的信息文本
-    """
-    try:
-        hist_df = index_data["hist_data"]
-
-        if hist_df.empty or len(hist_df) == 0:
-            return f"指数 {index_code}\n暂无数据"
-
-        # 获取最新交易日数据
-        latest = hist_df.iloc[-1]
-        previous = hist_df.iloc[-2] if len(hist_df) > 1 else None
-
-        # 提取价格数据
-        price_data = _extract_price_data(latest, previous)
-        if price_data is None:
-            return f"指数 {index_code}\n数据格式异常"
-
-        # 构建信息头部
-        info_lines = _build_index_info_header(index_code, index_data, price_data, latest)
-
-        # 添加最近交易日涨跌幅
-        _add_recent_changes(info_lines, hist_df)
-
-        return "\n".join(info_lines)
-
-    except Exception as e:
-        logger.error(f"格式化指数信息失败 [{index_code}]: {e}", exc_info=True)
-        return f"指数 {index_code}\n数据格式化失败: {e!s}"
-
-
-async def format_stock_info(stock_code: str, stock_data: dict) -> str:
-    """格式化股票信息文本
-
-    Args:
-        stock_code: 股票代码
-        stock_data: 股票数据字典
-
-    Returns:
-        格式化后的信息文本
-    """
-    try:
-        hist_df = stock_data["hist_data"]
-
-        if hist_df.empty or len(hist_df) == 0:
-            return f"股票 {stock_code}\n暂无数据"
-
-        # 获取最新交易日数据
-        latest = hist_df.iloc[-1]
-
-        # 获取股票名称
-        stock_name = await get_stock_name(stock_code)
-
-        # 安全地获取数值数据
-        try:
-            latest_price = float(latest.get("收盘", 0))
-            change_pct = float(latest.get("涨跌幅", 0))
-            change_amount = float(latest.get("涨跌额", 0))
-            high = float(latest.get("最高", 0))
-            low = float(latest.get("最低", 0))
-            open_price = float(latest.get("开盘", 0))
-        except (ValueError, TypeError) as e:
-            logger.error(f"股票 {stock_code} 数据转换失败: {e}")
-            return f"股票 {stock_code}\n数据格式异常"
-
-        volume = latest.get("成交量", "N/A")
-        turnover = latest.get("成交额", "N/A")
-
-        # 构建信息文本
-        info_lines = [
-            stock_name,
-            f"代码: {stock_code}",
-            "",
-            f"最新价: {latest_price:.2f}",
-        ]
-
-        if change_pct > 0:
-            info_lines.append(f"涨跌幅: +{change_pct:.2f}% (+{change_amount:.2f})")
-        else:
-            info_lines.append(f"涨跌幅: {change_pct:.2f}% ({change_amount:.2f})")
-
-        info_lines.extend(
-            [
-                f"今开: {open_price:.2f}  最高: {high:.2f}  最低: {low:.2f}",
-                f"成交量: {volume}",
-                f"成交额: {turnover}",
-                "",
-                "最近交易日涨跌:",
-            ]
-        )
-
-        # 添加最近交易日的涨跌幅
-        display_days = _get_config_value("fund_display_recent_days", DEFAULT_DISPLAY_RECENT_DAYS)
-        recent_hist = hist_df.tail(display_days).iloc[::-1]
-        for _, row in recent_hist.iterrows():
-            try:
-                date_str = row.get("日期", "")
-                daily_change = float(row.get("涨跌幅", 0))
-                close_price = float(row.get("收盘", 0))
-
-                if daily_change > 0:
-                    info_lines.append(f"{date_str}: +{daily_change:.2f}% ({close_price:.2f})")
-                else:
-                    info_lines.append(f"{date_str}: {daily_change:.2f}% ({close_price:.2f})")
-            except (ValueError, TypeError):
-                continue
-
-        return "\n".join(info_lines)
-
-    except Exception as e:
-        logger.error(f"格式化股票信息失败 [{stock_code}]: {e}", exc_info=True)
-        return f"股票 {stock_code}\n数据格式化失败: {e!s}"
-
-
-def format_etf_info(fund_code: str, etf_data: dict) -> str:
-    """格式化场内ETF/LOF基金信息文本
-
-    Args:
-        fund_code: 基金代码
-        etf_data: ETF数据字典
-
-    Returns:
-        格式化后的信息文本
-    """
-    try:
-        spot_info = etf_data["spot_info"]
-        hist_df = etf_data["hist_data"]
-
-        # 安全地获取数据
-        fund_name = spot_info.get("名称", f"基金 {fund_code}")
-
-        try:
-            latest_price = float(spot_info.get("最新价", 0))
-            change_pct = float(spot_info.get("涨跌幅", 0))
-            change_amount = float(spot_info.get("涨跌额", 0))
-        except (ValueError, TypeError) as e:
-            logger.error(f"ETF {fund_code} 数据转换失败: {e}")
-            return f"基金 {fund_code}\n数据格式异常"
-
-        volume = spot_info.get("成交量", "N/A")
-        turnover = spot_info.get("成交额", "N/A")
-
-        # 构建信息文本
-        info_lines = [
-            fund_name,
-            f"代码: {fund_code}",
-            "",
-            f"最新价: {latest_price:.3f}",
-        ]
-
-        if change_pct > 0:
-            info_lines.append(f"涨跌幅: +{change_pct:.2f}% (+{change_amount:.3f})")
-        else:
-            info_lines.append(f"涨跌幅: {change_pct:.2f}% ({change_amount:.3f})")
-
-        info_lines.extend(
-            [
-                f"成交量: {volume}",
-                f"成交额: {turnover}",
-                "",
-                "最近交易日涨跌:",
-            ]
-        )
-
-        # 添加最近交易日的涨跌幅
-        display_days = _get_config_value("fund_display_recent_days", DEFAULT_DISPLAY_RECENT_DAYS)
-        recent_hist = hist_df.tail(display_days).iloc[::-1]
-        for _, row in recent_hist.iterrows():
-            try:
-                date_str = row.get("日期", "")
-                daily_change = float(row.get("涨跌幅", 0))
-                close_price = float(row.get("收盘", 0))
-
-                if daily_change > 0:
-                    info_lines.append(f"{date_str}: +{daily_change:.2f}% ({close_price:.3f})")
-                else:
-                    info_lines.append(f"{date_str}: {daily_change:.2f}% ({close_price:.3f})")
-            except (ValueError, TypeError):
-                continue
-
-        return "\n".join(info_lines)
-
-    except Exception as e:
-        logger.error(f"格式化ETF信息失败 [{fund_code}]: {e}", exc_info=True)
-        return f"基金 {fund_code}\n数据格式化失败: {e!s}"
-
-
-def format_fund_info(fund_code: str, fund_data: dict) -> str:
-    """格式化基金信息文本"""
+def format_fund_info(fund_code: str, fund_data: dict) -> str | None:
+    """格式化基金信息文本，失败时返回 None"""
     try:
         basic_info_df = fund_data["basic_info"]
         achievement_df = fund_data["achievement"]
@@ -402,11 +129,11 @@ def format_fund_info(fund_code: str, fund_data: dict) -> str:
 
     except Exception as e:
         logger.error(f"格式化基金信息失败 [{fund_code}]: {e}", exc_info=True)
-        return f"基金 {fund_code}\n数据格式化失败: {e!s}"
+        return None
 
 
-def format_fund_holdings(fund_code: str, holdings_data: dict) -> str:
-    """格式化基金十大重仓股信息"""
+def format_fund_holdings(fund_code: str, holdings_data: dict) -> str | None:
+    """格式化基金十大重仓股信息，失败时返回 None"""
     try:
         holdings_df = holdings_data["holdings"]
 
@@ -436,4 +163,4 @@ def format_fund_holdings(fund_code: str, holdings_data: dict) -> str:
 
     except Exception as e:
         logger.error(f"格式化基金持仓信息失败 [{fund_code}]: {e}", exc_info=True)
-        return f"基金 {fund_code}\n持仓数据格式化失败: {e!s}"
+        return None

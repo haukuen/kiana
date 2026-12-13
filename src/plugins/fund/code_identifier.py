@@ -5,7 +5,6 @@ from enum import Enum
 
 from .market_rules import (
     is_etf,
-    is_index,
     is_lof,
     is_off_market_fund,
     is_shanghai_index,
@@ -41,10 +40,14 @@ def _identify_with_exchange_suffix(code: str, pure_code: str, exchange: str) -> 
 
 
 def _identify_six_digit_code(code: str) -> CodeType:
-    """识别6位数字代码类型"""
-    # 按优先级检查：指数 > ETF > LOF > 场外基金
+    """识别6位数字代码类型
+
+    上证指数（000xxx）与场外基金号段重叠（000001 既是上证指数也是华夏成长混合），
+    纯数字时按场外基金处理，上证指数必须带 .SH 后缀。深证指数（399xxx）不重叠，不带后缀也认。
+    """
+    # 按优先级检查：深证指数 > ETF > LOF > 场外基金
     type_checkers = [
-        (is_index, CodeType.INDEX),
+        (is_shenzhen_index, CodeType.INDEX),
         (is_etf, CodeType.ETF),
         (is_lof, CodeType.LOF),
         (is_off_market_fund, CodeType.OFF_MARKET_FUND),
@@ -63,7 +66,7 @@ def identify_code_type(code: str) -> CodeType:
     规则说明:
     - 股票必须带交易所后缀 (.SZ/.SH/.BJ)
     - 纯6位数字按前缀分类:
-      * 000/999 (上海) 或 399 (深圳): 指数
+      * 399 (深圳): 指数；上证指数 (000) 与场外基金重叠，须带 .SH 后缀
       * 51x/58x/56x/55x (上海) 或 15x (深圳): 场内ETF
       * 50x/16x: 场内LOF
       * 00-09: 场外基金 (开放式基金)

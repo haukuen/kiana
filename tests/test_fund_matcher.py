@@ -283,7 +283,8 @@ async def test_fund_handler_private_message(app: App):
     ):
         async with app.test_matcher(fund_query) as ctx:
             bot = _bot(ctx)
-            event = qh.make_private_event("000001")
+            # 用 ETF 代码：场外基金会挂重仓股按钮，这里只验证私聊走 Markdown
+            event = qh.make_private_event("510300")
 
             ctx.receive_event(bot, event)
             ctx.should_call_send(

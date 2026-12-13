@@ -24,13 +24,8 @@ class Config(BaseModel):
         default=[], description="黑名单群组(仅在 blacklist 模式生效)"
     )
 
-    # 数据获取配置
-    fund_history_days: int = Field(default=30, ge=1, le=365, description="获取历史数据天数")
+    # 显示配置
     fund_display_recent_days: int = Field(default=5, ge=1, le=30, description="显示最近天数")
-
-    # 缓存配置
-    fund_cache_ttl_minutes: int = Field(default=5, ge=1, le=60, description="缓存有效期（分钟）")
-    fund_max_cache_size: int = Field(default=100, ge=10, le=1000, description="最大缓存条目数")
 
     # 功能开关
     fund_enable_etf: bool = Field(default=True, description="是否启用ETF查询")
@@ -45,9 +40,4 @@ class Config(BaseModel):
     # 需要 QQ_BOTS 的 intent 里打开 interaction，否则按钮点了没反应。
     fund_holdings_button: bool = Field(
         default=True, description="十大重仓股不附带时，是否在场外基金回复下挂查看按钮"
-    )
-
-    # 数据源配置
-    fund_enable_data_source_fallback: bool = Field(
-        default=True, description="是否启用数据源切换（东方财富→同花顺）"
     )

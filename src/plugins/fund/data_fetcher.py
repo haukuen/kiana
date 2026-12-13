@@ -1,166 +1,154 @@
-"""基金数据获取模块"""
+"""基金数据获取模块
+
+数据源（2026-12 直连实测后选定，不好用的已剔除）：
+
+- 场内（个股、ETF、LOF、指数）：腾讯 ``newfqkline`` 日 K。一次请求同时返回日线和
+  实时快照（名称、现价、涨跌、成交量额），沪深北三市、ETF/LOF/指数都覆盖，约 0.13s。
+  东方财富 ``push2`` / ``push2his`` 直连也会被断开（TLS 握手后 EOF），已不再使用；
+  ``web.ifzq.gtimg.cn`` 的老接口对北交所只回 1 天，所以用 ``proxy.finance.qq.com`` 这个。
+- 场外基金：雪球（基本信息、阶段收益）+ 东方财富基金站（净值、持仓），经 akshare。
+  这几个不在 ``push2`` 域名上，直连稳定。
+
+都是国内接口，一律直连：开发机常配境外代理（``HTTPS_PROXY``），绕到境外反而连不上或变慢。
+腾讯请求用 ``trust_env=False``；akshare 内部用 requests，只能靠 ``NO_PROXY`` 把域名排除掉。
+"""
 
 import asyncio
-from datetime import datetime, timedelta
-from typing import Any, Literal
+import os
+from dataclasses import dataclass
+from datetime import datetime
 
 import akshare as ak
+import httpx
 import pandas as pd
 from nonebot import logger
 
-from .cache import FundDataCacheManager
-from .market_rules import (
-    infer_stock_market,
-    is_shanghai_index,
-    is_shenzhen_index,
-    validate_market_code,
-)
-from .runtime import get_cache_manager, get_plugin_config_cached
+from .market_rules import infer_stock_market
+
+TENCENT_KLINE_URL = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
+REQUEST_TIMEOUT = 8.0
+
+# 科创板：腾讯的成交量单位是「股」，其余板块是「手」
+_STAR_MARKET_PREFIXES = ("sh688", "sh689")
+
+# akshare 场外基金用到的域名（requests 按后缀匹配 NO_PROXY）
+_DIRECT_DOMAINS = ("eastmoney.com", "danjuanfunds.com")
 
 
-def _get_config_value(attr_name: str, default_value: Any) -> Any:
-    """安全地获取配置值，如果 NoneBot 未初始化则使用默认值"""
-    try:
-        config = get_plugin_config_cached()
-        return getattr(config, attr_name, default_value)
-    except ValueError:
-        # NoneBot has not been initialized
-        return default_value
+def _bypass_proxy_for_domestic_sites() -> None:
+    """把 akshare 用到的国内域名加进 NO_PROXY，让 requests 直连
+
+    akshare 不接受 session / proxies 参数，只能改环境变量。只追加、不覆盖用户已有的值。
+    """
+    for key in ("NO_PROXY", "no_proxy"):
+        current = [x for x in os.environ.get(key, "").split(",") if x]
+        missing = [d for d in _DIRECT_DOMAINS if d not in current]
+        if missing:
+            os.environ[key] = ",".join([*current, *missing])
 
 
-def _get_cache_manager() -> FundDataCacheManager:
-    """获取缓存管理器实例"""
-    return get_cache_manager()
+_bypass_proxy_for_domestic_sites()
 
 
-# 默认配置常量
-DEFAULT_HISTORY_DAYS = 30
-DEFAULT_CACHE_TTL_MINUTES = 5
+@dataclass
+class MarketQuote:
+    """场内标的（个股/ETF/LOF/指数）的行情
+
+    ``history`` 列为 日期、开盘、收盘、最高、最低、成交量（手），按日期升序，
+    另附 涨跌幅（%，第一行无前收盘为 NaN）。
+    """
+
+    name: str
+    price: float
+    prev_close: float
+    open: float
+    high: float
+    low: float
+    change: float
+    change_pct: float
+    volume: float
+    """成交量，手（已按 成交额 ÷ 成交量 ÷ 价格 核对各板块口径，科创板已换算）"""
+    amount: float
+    """成交额，元"""
+    history: pd.DataFrame
 
 
-def _normalize_etf_data_from_ths(df: pd.DataFrame) -> pd.DataFrame:
-    """将同花顺 ETF 数据格式转换为东方财富格式
+def to_tencent_symbol(code: str) -> str:
+    """把 ``002240.SZ`` / ``510300`` 这类代码转成腾讯的 ``sz002240`` / ``sh510300``
+
+    不带后缀的按号段推断：5 开头沪市基金，1 开头深市基金，399 深证指数，其余按股票规则。
+    """
+    pure, _, exchange = code.strip().upper().partition(".")
+    if exchange:
+        return f"{exchange.lower()}{pure}"
+    if pure.startswith("5"):
+        return f"sh{pure}"
+    if pure.startswith(("1", "399")):
+        return f"sz{pure}"
+    return f"{infer_stock_market(pure)}{pure}"
+
+
+def _parse_tencent_kline(symbol: str, payload: dict) -> MarketQuote | None:
+    """解析腾讯 newfqkline 返回；代码不存在或字段缺失时返回 None"""
+    data = (payload.get("data") or {}).get(symbol) or {}
+    qt = (data.get("qt") or {}).get(symbol) or []
+    rows = data.get("qfqday") or data.get("day") or []
+    if len(qt) < 38 or not rows:
+        return None
+
+    history = pd.DataFrame(
+        [r[:6] for r in rows], columns=["日期", "开盘", "收盘", "最高", "最低", "成交量"]
+    )
+    for col in ("开盘", "收盘", "最高", "最低", "成交量"):
+        history[col] = pd.to_numeric(history[col])
+    history["涨跌幅"] = history["收盘"].pct_change() * 100
+
+    # qt 字段位置：1 名称 3 现价 4 昨收 5 今开 6 成交量 31 涨跌 32 涨跌幅 33 最高 34 最低 37 成交额(万)
+    # 腾讯的成交量其余板块都是「手」，唯独科创板（688/689）是「股」，统一换算成手
+    volume = float(qt[6])
+    if symbol.startswith(_STAR_MARKET_PREFIXES):
+        volume /= 100
+        history["成交量"] /= 100
+    return MarketQuote(
+        name=qt[1],
+        price=float(qt[3]),
+        prev_close=float(qt[4]),
+        open=float(qt[5]),
+        high=float(qt[33]),
+        low=float(qt[34]),
+        change=float(qt[31]),
+        change_pct=float(qt[32]),
+        volume=volume,
+        amount=float(qt[37]) * 10000,
+        history=history,
+    )
+
+
+async def get_market_quote(code: str, days: int) -> MarketQuote | None:
+    """获取场内标的行情（个股、ETF、LOF、指数通用）
 
     Args:
-        df: 同花顺 ETF 数据 DataFrame
+        code: 代码，如 ``002240.SZ``、``510300``、``000001.SH``
+        days: 取最近多少个交易日的日线
 
     Returns:
-        转换后的 DataFrame（兼容东方财富格式）
+        行情数据，代码不存在或请求失败时返回 None
     """
-    # 创建列名映射
-    column_mapping = {
-        "基金代码": "代码",
-        "基金名称": "名称",
-        "当前-单位净值": "最新价",
-        "增长率": "涨跌幅",
-        "增长值": "涨跌额",
-    }
-
-    # 只保留和重命名需要的列
-    new_df = df.copy()
-
-    # 重命名列
-    for old_col, new_col in column_mapping.items():
-        if old_col in new_df.columns:
-            new_df = new_df.rename(columns={old_col: new_col})
-
-    # 添加缺失的列（同花顺没有成交量和成交额）
-    if "成交量" not in new_df.columns:
-        new_df["成交量"] = "N/A"
-    if "成交额" not in new_df.columns:
-        new_df["成交额"] = "N/A"
-
-    # 确保必需的列存在
-    required_columns = ["代码", "名称", "最新价", "涨跌幅", "涨跌额"]
-    for col in required_columns:
-        if col not in new_df.columns:
-            logger.warning(f"同花顺数据缺少列: {col}")
-            new_df[col] = "N/A"
-
-    return new_df
-
-
-async def get_etf_spot_data_cached() -> pd.DataFrame | None:
-    """获取ETF实时数据（带线程安全缓存）
-
-    实现了智能缓存和多数据源切换策略：
-    - 使用线程安全的异步缓存防止竞态条件
-    - 缓存未过期时直接返回缓存数据
-    - 缓存过期时尝试获取新数据
-    - 优先使用东方财富接口，失败后自动切换到同花顺接口
-    - 新数据获取失败但有旧缓存时，使用旧缓存并警告
-
-    Returns:
-        ETF 实时数据 DataFrame
-    """
-
-    async def fetch_etf_data_em() -> pd.DataFrame:
-        """获取东方财富ETF数据"""
-        return await asyncio.to_thread(ak.fund_etf_spot_em)
-
-    async def fetch_etf_data_ths() -> pd.DataFrame:
-        """获取同花顺ETF数据并规范化格式"""
-        data = await asyncio.to_thread(ak.fund_etf_spot_ths)
-        return _normalize_etf_data_from_ths(data)
-
-    async def primary_fetch() -> pd.DataFrame:
-        """主数据源获取函数"""
-        return await fetch_etf_data_em()
-
-    async def fallback_fetch() -> pd.DataFrame:
-        """备用数据源获取函数"""
-        return await fetch_etf_data_ths()
-
-    # 使用新的线程安全缓存，支持主备数据源切换
-    cache_manager = _get_cache_manager()
-    ttl_minutes = _get_config_value("fund_cache_ttl_minutes", DEFAULT_CACHE_TTL_MINUTES)
-
+    symbol = to_tencent_symbol(code)
+    # 个股、ETF 要前复权（qfqday），指数和 LOF 没有复权口径，同样的参数会返回 day
+    params = {"param": f"{symbol},day,,,{days},qfq"}
     try:
-        return await cache_manager.etf_cache.get_or_update(
-            key="etf_spot_data",
-            fetch_func=primary_fetch,
-            ttl_minutes=ttl_minutes,
-            data_type="ETF(东方财富)",
-        )
-    except Exception as e:
-        # 检查是否启用数据源切换
-        if not _get_config_value("fund_enable_data_source_fallback", True):
-            logger.error(f"东方财富 ETF 接口失败且数据源切换已禁用: {e}", exc_info=True)
-            return None
+        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, trust_env=False) as client:
+            response = await client.get(TENCENT_KLINE_URL, params=params)
+            response.raise_for_status()
+            quote = _parse_tencent_kline(symbol, response.json())
+    except (httpx.HTTPError, ValueError) as e:
+        logger.warning(f"腾讯行情请求失败 [{code}]: {e}")
+        return None
 
-        # 主数据源失败，尝试备用数据源
-        logger.warning("东方财富 ETF 接口失败，尝试备用数据源")
-        return await cache_manager.etf_cache.get_or_update(
-            key="etf_spot_data_ths",
-            fetch_func=fallback_fetch,
-            ttl_minutes=ttl_minutes,
-            data_type="ETF(同花顺备用)",
-        )
-
-
-async def get_lof_spot_data_cached() -> pd.DataFrame:
-    """获取LOF实时数据（带线程安全缓存）
-
-    实现了智能缓存策略：
-    - 使用线程安全的异步缓存防止竞态条件
-    - 缓存未过期时直接返回缓存数据
-    - 缓存过期时尝试获取新数据
-    - 新数据获取失败但有旧缓存时，使用旧缓存并警告
-
-    Returns:
-        LOF 实时数据 DataFrame
-    """
-
-    async def fetch_lof_data() -> pd.DataFrame:
-        """获取LOF数据"""
-        return await asyncio.to_thread(ak.fund_lof_spot_em)
-
-    cache_manager = _get_cache_manager()
-    ttl_minutes = _get_config_value("fund_cache_ttl_minutes", DEFAULT_CACHE_TTL_MINUTES)
-
-    return await cache_manager.lof_cache.get_or_update(
-        key="lof_spot_data", fetch_func=fetch_lof_data, ttl_minutes=ttl_minutes, data_type="LOF"
-    )
+    if quote is None:
+        logger.info(f"腾讯行情无数据 [{code}]")
+    return quote
 
 
 async def get_fund_data(fund_code: str) -> dict:
@@ -199,58 +187,6 @@ async def get_fund_data(fund_code: str) -> dict:
         return {"success": False, "error": str(e)}
 
 
-async def get_market_fund_data(fund_code: str, fund_type: Literal["etf", "lof"]) -> dict:
-    """获取场内基金数据（ETF/LOF通用）
-
-    Args:
-        fund_code: 基金代码
-        fund_type: 基金类型（etf或lof）
-
-    Returns:
-        包含实时行情和历史数据的字典
-    """
-    try:
-        # 根据类型获取实时数据
-        if fund_type == "etf":
-            spot_df = await get_etf_spot_data_cached()
-            hist_func = ak.fund_etf_hist_em
-        else:
-            spot_df = await get_lof_spot_data_cached()
-            hist_func = ak.fund_lof_hist_em
-
-        if spot_df is None:
-            return {"success": False, "error": "无法获取实时数据"}
-
-        # 查找指定基金
-        fund_info = spot_df[spot_df["代码"] == fund_code]
-        if fund_info.empty:
-            logger.debug(f"未找到{fund_type.upper()}基金 {fund_code}")
-            return {"success": False, "error": f"未找到{fund_type.upper()}基金代码"}
-
-        # 获取历史数据
-        history_days = _get_config_value("fund_history_days", DEFAULT_HISTORY_DAYS)
-        end_date = datetime.now().strftime("%Y%m%d")
-        start_date = (datetime.now() - timedelta(days=history_days)).strftime("%Y%m%d")
-
-        hist_df = await asyncio.to_thread(
-            hist_func,
-            symbol=fund_code,
-            period="daily",
-            start_date=start_date,
-            end_date=end_date,
-            adjust="",
-        )
-
-        if hist_df.empty or len(hist_df) < 2:
-            logger.debug(f"{fund_type.upper()}基金 {fund_code} 历史数据不足")
-            return {"success": False, "error": "历史数据不足"}
-
-        return {"spot_info": fund_info.iloc[0], "hist_data": hist_df, "success": True}
-    except Exception as e:
-        logger.error(f"获取{fund_type.upper()}数据失败 [{fund_code}]: {e}", exc_info=True)
-        return {"success": False, "error": str(e)}
-
-
 async def get_fund_holdings(fund_code: str) -> dict:
     """获取基金十大重仓股信息"""
     try:
@@ -273,136 +209,4 @@ async def get_fund_holdings(fund_code: str) -> dict:
         }
     except Exception as e:
         logger.error(f"获取基金持仓数据失败 [{fund_code}]: {e}", exc_info=True)
-        return {"success": False, "error": str(e)}
-
-
-async def get_stock_data(stock_code: str) -> dict:
-    """获取个股数据
-
-    Args:
-        stock_code: 股票代码(如 000001.SZ 或 000001)
-
-    Returns:
-        包含股票历史数据的字典
-    """
-    try:
-        # 处理股票代码格式
-        if "." in stock_code:
-            # 格式: 000001.SZ -> symbol=000001, market=sz
-            code, exchange = stock_code.split(".")
-            market = exchange.lower()
-        else:
-            # 根据代码前缀推断市场
-            code = stock_code
-            market = infer_stock_market(code)
-
-        # 验证市场和代码的匹配性
-        is_valid, error_msg = validate_market_code(code, market)
-        if not is_valid:
-            logger.info(error_msg)
-            return {"success": False, "error": error_msg}
-
-        # 获取历史数据
-        history_days = _get_config_value("fund_history_days", DEFAULT_HISTORY_DAYS)
-        end_date = datetime.now().strftime("%Y%m%d")
-        start_date = (datetime.now() - timedelta(days=history_days)).strftime("%Y%m%d")
-
-        hist_df = await asyncio.to_thread(
-            ak.stock_zh_a_hist,
-            symbol=code,
-            period="daily",
-            start_date=start_date,
-            end_date=end_date,
-            adjust="qfq",
-        )
-
-        if hist_df.empty or len(hist_df) < 2:
-            logger.debug(f"股票 {stock_code} 历史数据不足")
-            return {"success": False, "error": "历史数据不足"}
-
-        return {"hist_data": hist_df, "code": code, "market": market, "success": True}
-    except Exception as e:
-        logger.error(f"获取股票数据失败 [{stock_code}]: {e}", exc_info=True)
-        return {"success": False, "error": str(e)}
-
-
-async def get_stock_name(stock_code: str) -> str:
-    """获取股票名称
-
-    Args:
-        stock_code: 股票代码 (如 "002170" 或 "002170.SZ")
-
-    Returns:
-        股票名称，获取失败时返回默认格式
-    """
-    # 输入验证
-    if not stock_code or not stock_code.strip():
-        logger.debug("股票代码为空")
-        return "未知股票"
-
-    try:
-        # 提取纯代码部分
-        code = stock_code.split(".", maxsplit=1)[0] if "." in stock_code else stock_code
-
-        # 验证代码格式（6位数字）
-        if not code.isdigit() or len(code) != 6:
-            logger.debug(f"无效的股票代码格式: {stock_code}")
-            return f"股票 {stock_code}"
-
-        # 使用现代的异步API（Python 3.9+）
-        stock_info_df = await asyncio.to_thread(ak.stock_individual_info_em, symbol=code)
-
-        if not stock_info_df.empty:
-            # 查找股票简称
-            name_row = stock_info_df[stock_info_df["item"] == "股票简称"]
-            if not name_row.empty:
-                stock_name = name_row.iloc[0]["value"]
-                logger.debug(f"获取股票名称成功: {code} -> {stock_name}")
-                return str(stock_name)
-
-        logger.debug(f"未找到股票 {code} 的名称信息")
-        return f"股票 {stock_code}"
-
-    except Exception as e:
-        logger.debug(f"获取股票名称失败 [{stock_code}]: {e}")
-        return f"股票 {stock_code}"
-
-
-async def get_index_data(index_code: str) -> dict:
-    """获取指数数据
-
-    Args:
-        index_code: 指数代码（如 000001.SH 或 sh000001）
-
-    Returns:
-        包含指数历史数据的字典
-    """
-    try:
-        # 处理指数代码格式
-        if "." in index_code:
-            # 格式: 000001.SH -> sh000001
-            code, exchange = index_code.split(".")
-            market = exchange.lower()
-            symbol = f"{market}{code}"
-        # 推断市场
-        elif is_shanghai_index(index_code):
-            symbol = f"sh{index_code}"
-        elif is_shenzhen_index(index_code):
-            symbol = f"sz{index_code}"
-        else:
-            return {"success": False, "error": "无法识别的指数代码"}
-
-        # 获取历史数据（使用 stock_zh_index_daily_em API）
-        hist_df = await asyncio.to_thread(
-            ak.stock_zh_index_daily_em,
-            symbol=symbol,
-        )
-
-        if hist_df.empty or len(hist_df) < 2:
-            logger.debug(f"指数 {index_code} 历史数据不足")
-            return {"success": False, "error": "历史数据不足"}
-
-        return {"hist_data": hist_df, "symbol": symbol, "code": index_code, "success": True}
-    except Exception as e:
-        logger.error(f"获取指数数据失败 [{index_code}]: {e}", exc_info=True)
         return {"success": False, "error": str(e)}

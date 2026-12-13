@@ -72,19 +72,19 @@ def test_env_layers_order_puts_template_at_the_bottom():
 
 def test_state_reports_value_source_by_layer(client: TestClient, layers: dict[str, Path]):
     layers["base"].write_text(
-        "fund_history_days=10\nfund_display_recent_days=3\n", encoding="utf-8"
+        "fund_display_recent_days=3\nfund_enable_etf=false\n", encoding="utf-8"
     )
-    layers["local"].write_text("fund_history_days=20\n", encoding="utf-8")
+    layers["local"].write_text("fund_display_recent_days=8\n", encoding="utf-8")
 
     state = client.get("/web_config/api/state").json()
 
     assert state["writable"] is True
-    days = _field(state, "fund", "fund_history_days")
-    assert (days["value"], days["source"]) == (20, "local")
-    recent = _field(state, "fund", "fund_display_recent_days")
-    assert (recent["value"], recent["source"]) == (3, "base")
-    ttl = _field(state, "fund", "fund_cache_ttl_minutes")
-    assert ttl["source"] == "default"
+    days = _field(state, "fund", "fund_display_recent_days")
+    assert (days["value"], days["source"]) == (8, "local")
+    etf = _field(state, "fund", "fund_enable_etf")
+    assert (etf["value"], etf["source"]) == (False, "base")
+    lof = _field(state, "fund", "fund_enable_lof")
+    assert lof["source"] == "default"
 
 
 def test_core_superusers_come_from_local_env(client: TestClient, layers: dict[str, Path]):
@@ -125,24 +125,24 @@ def test_group_lists_are_marked_as_group_openids(client: TestClient):
 def test_save_writes_only_the_override_layer(client: TestClient, layers: dict[str, Path]):
     before = {name: p.read_text(encoding="utf-8") for name, p in layers.items() if p.exists()}
 
-    resp = client.patch("/web_config/api/config", json={"set": {"fund_history_days": 60}})
+    resp = client.patch("/web_config/api/config", json={"set": {"fund_display_recent_days": 10}})
 
     assert resp.status_code == 200
-    assert "fund_history_days='60'" in _override(layers)
+    assert "fund_display_recent_days='10'" in _override(layers)
     assert layers["base"].read_text(encoding="utf-8") == before["base"]
     assert layers["local"].read_text(encoding="utf-8") == before["local"]
-    days = _field(resp.json(), "fund", "fund_history_days")
-    assert (days["value"], days["source"], days["pending_restart"]) == (60, "override", True)
+    days = _field(resp.json(), "fund", "fund_display_recent_days")
+    assert (days["value"], days["source"], days["pending_restart"]) == (10, "override", True)
 
 
 def test_out_of_range_value_is_rejected_and_file_untouched(client: TestClient, layers):
     """写进去会让插件启动失败的值必须拒绝——旧版会直接写进文件。"""
-    resp = client.patch("/web_config/api/config", json={"set": {"fund_history_days": 999}})
+    resp = client.patch("/web_config/api/config", json={"set": {"fund_display_recent_days": 999}})
 
     assert resp.status_code == 422
     problem = resp.json()["detail"]["problems"][0]
-    assert problem["key"] == "fund_history_days"
-    assert "365" in problem["message"]
+    assert problem["key"] == "fund_display_recent_days"
+    assert "30" in problem["message"]
     assert _override(layers) == ""
 
 
@@ -191,14 +191,14 @@ def test_shared_key_must_satisfy_every_plugin(client: TestClient, layers):
 
 
 def test_unset_restores_lower_layer(client: TestClient, layers):
-    layers["local"].write_text("fund_history_days=20\n", encoding="utf-8")
-    client.patch("/web_config/api/config", json={"set": {"fund_history_days": 60}})
+    layers["local"].write_text("fund_display_recent_days=8\n", encoding="utf-8")
+    client.patch("/web_config/api/config", json={"set": {"fund_display_recent_days": 10}})
 
-    resp = client.patch("/web_config/api/config", json={"unset": ["fund_history_days"]})
+    resp = client.patch("/web_config/api/config", json={"unset": ["fund_display_recent_days"]})
 
-    days = _field(resp.json(), "fund", "fund_history_days")
-    assert (days["value"], days["source"], days["overridden"]) == (20, "local", False)
-    assert "fund_history_days" not in _override(layers)
+    days = _field(resp.json(), "fund", "fund_display_recent_days")
+    assert (days["value"], days["source"], days["overridden"]) == (8, "local", False)
+    assert "fund_display_recent_days" not in _override(layers)
 
 
 def test_orphan_override_keys_are_listed_and_removable(client: TestClient, layers):
@@ -213,9 +213,9 @@ def test_orphan_override_keys_are_listed_and_removable(client: TestClient, layer
 def test_env_locked_key_cannot_be_saved(client: TestClient, layers, monkeypatch):
     from src.plugins.web_config import service
 
-    monkeypatch.setattr(service, "_env_locked_keys", lambda: {"fund_history_days"})
+    monkeypatch.setattr(service, "_env_locked_keys", lambda: {"fund_display_recent_days"})
 
-    resp = client.patch("/web_config/api/config", json={"set": {"fund_history_days": 60}})
+    resp = client.patch("/web_config/api/config", json={"set": {"fund_display_recent_days": 10}})
 
     assert resp.status_code == 422
     assert "环境变量" in resp.json()["detail"]["problems"][0]["message"]
@@ -227,7 +227,7 @@ def test_read_only_when_override_layer_not_loaded(client: TestClient, layers, mo
     monkeypatch.setattr(service, "override_layer", lambda: None)
 
     assert client.get("/web_config/api/state").json()["writable"] is False
-    resp = client.patch("/web_config/api/config", json={"set": {"fund_history_days": 60}})
+    resp = client.patch("/web_config/api/config", json={"set": {"fund_display_recent_days": 10}})
     assert resp.status_code == 422
 
 

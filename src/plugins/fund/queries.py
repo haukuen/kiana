@@ -1,28 +1,19 @@
 """基金查询协调模块"""
 
-from typing import Literal
-
 from nonebot import logger
 
 from .code_identifier import CodeType
-from .data_fetcher import (
-    get_fund_data,
-    get_fund_holdings,
-    get_index_data,
-    get_market_fund_data,
-    get_stock_data,
-)
+from .data_fetcher import get_fund_data, get_fund_holdings, get_market_quote
 from .formatters import (
-    format_etf_info,
+    DEFAULT_DISPLAY_RECENT_DAYS,
     format_fund_holdings,
     format_fund_info,
-    format_index_info,
-    format_stock_info,
+    format_market_quote,
 )
 from .runtime import get_plugin_config_cached
 
 
-def _get_config_value(attr_name: str, default_value: bool) -> bool:
+def _get_config_value[T](attr_name: str, default_value: T) -> T:
     """安全地获取配置值，如果 NoneBot 未初始化则使用默认值"""
     try:
         config = get_plugin_config_cached()
@@ -54,7 +45,7 @@ async def _query_off_market_fund(code: str) -> tuple[str | None, str | None]:
 
     # 获取持仓数据。默认关闭：带上十大重仓股回复太长，关闭时连请求都不发。
     # 关闭时由按钮按需调用 query_fund_holdings。
-    if not _get_config_value("fund_enable_holdings", False):
+    if info_text is None or not _get_config_value("fund_enable_holdings", False):
         return info_text, None
 
     return info_text, await query_fund_holdings(code)
@@ -76,75 +67,38 @@ async def query_fund_holdings(code: str) -> str | None:
     return format_fund_holdings(code, holdings_data)
 
 
-async def _query_market_fund(
-    code: str, fund_type: Literal["etf", "lof"], type_name: str
-) -> tuple[str | None, str | None]:
-    """查询场内基金数据（ETF/LOF）
+# 场内各类型对应的功能开关
+_MARKET_SWITCHES: dict[CodeType, str] = {
+    CodeType.ETF: "fund_enable_etf",
+    CodeType.LOF: "fund_enable_lof",
+    CodeType.STOCK: "fund_enable_stocks",
+    CodeType.INDEX: "fund_enable_index",
+}
+
+# 多取几天：第一行没有前收盘算不出涨跌幅，停牌日也会占位
+_HISTORY_PADDING_DAYS = 5
+
+
+async def _query_market(code: str, code_type: CodeType) -> tuple[str | None, str | None]:
+    """查询场内标的（个股/ETF/LOF/指数）
 
     Args:
-        code: 基金代码
-        fund_type: 基金类型
-        type_name: 类型名称（用于日志）
+        code: 代码
+        code_type: 代码类型
 
     Returns:
         (info_text, None) 元组
     """
-    config_key = f"fund_enable_{fund_type}"
-    if not _get_config_value(config_key, True):
-        logger.debug(f"{type_name}查询已禁用: {code}")
+    if not _get_config_value(_MARKET_SWITCHES[code_type], True):
+        logger.debug(f"{code_type.value} 查询已禁用: {code}")
         return None, None
 
-    fund_data = await get_market_fund_data(code, fund_type)
-    if not fund_data["success"]:
-        logger.info(f"{type_name}数据获取失败: {code}")
+    display_days = _get_config_value("fund_display_recent_days", DEFAULT_DISPLAY_RECENT_DAYS)
+    quote = await get_market_quote(code, display_days + _HISTORY_PADDING_DAYS)
+    if quote is None:
         return None, None
 
-    info_text = format_etf_info(code, fund_data)
-    return info_text, None
-
-
-async def _query_stock(code: str) -> tuple[str | None, str | None]:
-    """查询股票数据
-
-    Args:
-        code: 股票代码
-
-    Returns:
-        (info_text, None) 元组
-    """
-    if not _get_config_value("fund_enable_stocks", True):
-        logger.debug(f"股票查询已禁用: {code}")
-        return None, None
-
-    stock_data = await get_stock_data(code)
-    if not stock_data["success"]:
-        logger.info(f"股票数据获取失败: {code}")
-        return None, None
-
-    info_text = await format_stock_info(code, stock_data)
-    return info_text, None
-
-
-async def _query_index(code: str) -> tuple[str | None, str | None]:
-    """查询指数数据
-
-    Args:
-        code: 指数代码
-
-    Returns:
-        (info_text, None) 元组
-    """
-    if not _get_config_value("fund_enable_index", True):
-        logger.debug(f"指数查询已禁用: {code}")
-        return None, None
-
-    index_data = await get_index_data(code)
-    if not index_data["success"]:
-        logger.info(f"指数数据获取失败: {code}")
-        return None, None
-
-    info_text = format_index_info(code, index_data)
-    return info_text, None
+    return format_market_quote(code, code_type, quote), None
 
 
 async def query_by_code_type(code: str, code_type: CodeType) -> tuple[str | None, str | None]:
@@ -160,14 +114,8 @@ async def query_by_code_type(code: str, code_type: CodeType) -> tuple[str | None
     try:
         if code_type == CodeType.OFF_MARKET_FUND:
             return await _query_off_market_fund(code)
-        if code_type == CodeType.ETF:
-            return await _query_market_fund(code, "etf", "ETF")
-        if code_type == CodeType.LOF:
-            return await _query_market_fund(code, "lof", "LOF")
-        if code_type == CodeType.STOCK:
-            return await _query_stock(code)
-        if code_type == CodeType.INDEX:
-            return await _query_index(code)
+        if code_type in _MARKET_SWITCHES:
+            return await _query_market(code, code_type)
         return None, None
 
     except Exception as e:
