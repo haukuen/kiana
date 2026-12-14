@@ -155,6 +155,17 @@ _AFTER_HOURS = {
     "tag": "after",
 }
 
+# 2026-12-14 QQQ 盘前实测数据（pandata.time 是美东时间）
+_PRE_MARKET = {
+    "last": "642.28",
+    "volume": "622247",
+    "pct": "0.27",
+    "netchange": "1.71",
+    "time": "2026-12-14 04:02:12",
+    "tag": "before",
+    "season": "EST",
+}
+
 # 没有盘外行情时腾讯的返回（指数、带点代码省略后缀时都是这样）
 _EMPTY_PANDATA = {"last": -1, "volume": "", "pct": "", "time": "", "tag": "", "season": "EST"}
 
@@ -195,11 +206,13 @@ def test_parse_tencent_minute_after_hours():
 def test_parse_tencent_minute_pre_market():
     from src.plugins.qqq import _parse_tencent_minute
 
-    pre = {"last": "638.10", "pct": "-0.38", "time": "2026-12-14 08:30:00", "tag": "pre"}
-    parsed = _parse_tencent_minute(_minute_payload(pre), "usQQQ")
+    parsed = _parse_tencent_minute(_minute_payload(_PRE_MARKET), "usQQQ")
 
     assert parsed is not None
-    assert parsed[0].format_message() == "640.57（+1.26%） 盘前 638.10（-0.38%）"
+    quote, _, has_pandata = parsed
+    assert has_pandata is True
+    assert (quote.ext_label, quote.ext_price, quote.ext_percent) == ("盘前", 642.28, 0.27)
+    assert quote.format_message() == "640.57（+1.26%） 盘前 642.28（+0.27%）"
 
 
 @pytest.mark.parametrize(
@@ -208,6 +221,7 @@ def test_parse_tencent_minute_pre_market():
         # 比常规时段报价旧：开盘后 pandata 还留着上一时段的数据，不能显示
         {**_AFTER_HOURS, "time": "2026-12-11 15:59:00"},
         {**_AFTER_HOURS, "tag": "unknown"},
+        {**_AFTER_HOURS, "tag": "pre"},
         {**_AFTER_HOURS, "last": "0"},
         {**_AFTER_HOURS, "last": "--"},
         {"tag": "after"},

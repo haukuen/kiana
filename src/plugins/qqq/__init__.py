@@ -38,11 +38,9 @@ _TICKER_PATTERN = r"^[$＄]\s*([A-Za-z][A-Za-z./-]{0,9})$"
 # 常用但腾讯不认的写法 → 腾讯代码（DJI / NDX / IXIC / INX 腾讯本身就认）
 _TICKER_ALIASES = {"SPX": "INX"}
 
-# pandata.tag → 显示名。"after" 已于 2026-12-11 盘后实测。
-# TODO: 盘前的 "pre" 是推测，还没实测。工作日美东盘前（北京时间冬令时 17:00-22:30，
-#  夏令时 16:00-21:30）请求一次 UsMinute，确认 pandata.tag 的实际取值和 time 是否为美东时间；
-#  不对就改这里。tag 对不上时盘前价格不显示，日志会记「美股未知的盘外时段标记」。
-_SESSION_LABELS = {"pre": "盘前", "after": "盘后"}
+# pandata.tag → 显示名。"before" 于 2026-12-14 盘前实测，"after" 于 2026-12-11 盘后实测。
+# time 是美东时间（pandata.season 标明 EST/EDT），可与 qt[30] 直接按字符串比较。
+_SESSION_LABELS = {"before": "盘前", "after": "盘后"}
 
 config: Config = get_plugin_config(Config)
 
