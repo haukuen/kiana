@@ -17,7 +17,7 @@ dependencies = [
     "openai>=3.13.0",
     "anthropic>=1.5.0",
     "httpx2>=2.12.0",
-    "pillow>=12.0.0",
+    "pillow>=13.0.0",
 ]
 
 [tool.nonebot]
