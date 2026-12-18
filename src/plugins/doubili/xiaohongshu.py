@@ -22,6 +22,7 @@ class ParseResult:
     video_url: str = ""
     pic_urls: list[str] | None = None
     author: str = ""
+    desc: str = ""
 
 
 # 匹配小红书链接的模式
@@ -52,11 +53,14 @@ XHS_HEADERS = {
 
 
 class XiaoHongShuParser:
-    """小红书解析器"""
+    """小红书解析器
+
+    不配 cookie 也能解析：链接带着分享卡片里的 ``xsec_token`` 时页面会返回完整数据。
+    cookie 只在配置了的时候才带上。
+    """
 
     def __init__(self):
         self.headers = XHS_HEADERS.copy()
-        # 如果配置了cookie，添加到请求头中
         if config.xiaohongshu_cookie:
             self.headers["cookie"] = config.xiaohongshu_cookie
 
@@ -87,12 +91,18 @@ class XiaoHongShuParser:
         return f"{base_url}?{param_str}"
 
     def _parse_initial_state(self, html: str) -> dict[str, Any]:
-        """解析页面中的初始状态数据"""
+        """解析页面中的初始状态数据
+
+        ``window.__INITIAL_STATE__`` 是 JS 对象字面量而不是标准 JSON：值位置会出现
+        ``undefined`` 和 ``new Set([...])`` / ``new Map([[k, v]])`` 这类构造表达式。
+        ``undefined`` 当成 null，``new Set/Map(...)`` 取括号里的字面量。
+        """
         pattern = r"window\.__INITIAL_STATE__=(.*?)</script>"
         if not (matched := re.search(pattern, html)):
             raise ParseError("页面中未找到初始状态数据")
 
         json_str = matched[1]
+        json_str = re.sub(r"new (?:Set|Map)\((\[.*?\])\)", r"\1", json_str)
         # 只替换 JSON 值位置的 undefined（避免误替换字符串内容）
         json_str = re.sub(r"(?<=[:,\[])undefined(?=[,\}\]])", "null", json_str)
 
@@ -181,7 +191,6 @@ class XiaoHongShuParser:
             # 提取基本信息
             title = note_data.get("title", "")
             desc = note_data.get("desc", "")
-            title_desc = f"{title}\n{desc}" if title and desc else title or desc
 
             author = note_data.get("user", {}).get("nickname", "")
 
@@ -189,7 +198,8 @@ class XiaoHongShuParser:
             img_urls, video_url = self._parse_media_content(note_data)
 
             return ParseResult(
-                title=title_desc,
+                title=title,
+                desc=desc,
                 cover_url="",
                 video_url=video_url,
                 pic_urls=img_urls,
@@ -232,9 +242,12 @@ async def get_note_info(url: str) -> dict:
         result = await xiaohongshu_parser.parse_url(url)
         return {
             "title": result.title,
+            "desc": result.desc,
             "author": result.author,
+            "url": url,
             "video_url": result.video_url,
-            "pic_urls": result.pic_urls or [],
+            # 图床 http/https 都能访问，统一成 https
+            "pic_urls": [u.replace("http://", "https://", 1) for u in result.pic_urls or []],
             "cover_url": result.cover_url,
         }
     except (ParseError, VideoFetchError):

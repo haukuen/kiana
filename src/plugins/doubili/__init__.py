@@ -35,8 +35,11 @@ __plugin_meta__ = PluginMetadata(
 
 config: Config = get_plugin_config(Config)
 
-# QQ 官方每条消息只能带一个媒体文件，多图内容暂时只发第一张。
+# QQ 官方每条消息只能带一个媒体文件，抖音多图作品暂时只发第一张。
 MAX_IMAGES_PER_NOTE = 1
+
+# 小红书图文走 Markdown 消息（不带图片）；正文只发前这么多字，避免长笔记刷屏
+XHS_DESC_LIMIT = 250
 
 # 适配器对超过 10MB 的本地媒体改走分片上传，这条路必须带文件名，没给就用 "default"；
 # 无扩展名时 QQ 把视频显示成名为 default 的文件（issue #43），所以总是显式给 .mp4。
@@ -243,15 +246,15 @@ douyin_matcher = on_message(
 )
 
 
-async def _fetch_image_as_jpeg(pic_url: str) -> BytesIO | None:
+async def _fetch_image_as_jpeg(pic_url: str, headers: dict | None = None) -> BytesIO | None:
     """下载一张图片并转成 JPEG 字节流；失败返回 None（只 warning）。
 
-    抖音图床的直链带签名、要 Referer，且只有 webp 格式（改 URL 模板会破坏签名）。
+    图床只有 webp 格式（抖音的直链还带签名、改 URL 模板会破坏签名）。
     QQ 官方文档列出的图片格式是 png/jpg，所以不能让腾讯服务端直接拉 URL，
-    只能自己带头下载后再转码上传。
+    只能自己带头下载后再转码上传。``headers`` 由调用方按图床要求传入。
     """
     try:
-        raw = await download_media(pic_url, headers=IOS_HEADER)
+        raw = await download_media(pic_url, headers=headers)
         with Image.open(raw) as opened:
             # JPEG 不支持透明通道等模式；convert 会生成新图，不能覆盖 opened（否则原句柄不会被关闭）
             rgb = opened.convert("RGB") if opened.mode != "RGB" else opened
@@ -275,7 +278,7 @@ async def _send_douyin_images(pic_urls: list[str]) -> None:
         logger.info(f"抖音图文共 {len(pic_urls)} 张，受 QQ 官方限制只发送前 {len(limited)} 张")
     try:
         for url in limited:
-            image = await _fetch_image_as_jpeg(url)
+            image = await _fetch_image_as_jpeg(url, headers=IOS_HEADER)
             if image is None:
                 await douyin_matcher.finish("图片下载失败")
                 return
@@ -422,40 +425,63 @@ async def _extract_xiaohongshu_url(event: QQMessageEvent, state: T_State) -> str
     return await xiaohongshu.extract_url(message)
 
 
-async def _send_xiaohongshu_note(note_info: dict[str, Any]) -> None:
-    """发送小红书笔记文本和媒体内容。
+def _markdown_safe(text: str) -> str:
+    """把外部文本里会被 QQ Markdown 当语法的字符换成全角。
 
-    QQ 官方每条消息只能带一个媒体，且没有合并转发：标题发一条文本，
-    图片/视频另发一条。多图暂时只发第一张。
+    QQ 的 Markdown 不认反斜杠转义（``\\*`` 会原样显示），只能替换掉（同 fund 插件的做法）。
     """
-    info_text = f"{note_info['title']}\n作者: {note_info['author']}"
-    await xiaohongshu_matcher.send(info_text)
+    return (
+        text.replace("*", "＊")
+        .replace("_", "＿")
+        .replace("~", "～")
+        .replace("`", "｀")
+        .replace("#", "＃")
+        .replace("!", "！")
+        .replace("[", "［")
+        .replace("]", "］")
+        .replace("<", "＜")
+        .replace(">", "＞")
+    )
 
-    pic_urls = note_info.get("pic_urls") or []
-    if pic_urls:
-        if len(pic_urls) > MAX_IMAGES_PER_NOTE:
-            logger.info(
-                f"小红书笔记共 {len(pic_urls)} 张图，受 QQ 官方限制只发送前 {MAX_IMAGES_PER_NOTE} 张"
-            )
-        # ``image(url)`` 让腾讯服务端自己去拉图
-        await xiaohongshu_matcher.send(MessageSegment.image(pic_urls[0]))
+
+def _clip(text: str, limit: int) -> str:
+    """按上限截断，超长时末尾留一个省略号。"""
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def build_note_markdown(note_info: dict[str, Any]) -> str:
+    """把小红书图文笔记排成一条 Markdown：加粗标题 + 正文前 N 字。
+
+    正文是用户生成内容，会有 ``*`` / ``#`` / 换行等，先做 Markdown 转义再压成单行，
+    否则会破坏排版或把消息撑得很高。
+    """
+    title = _markdown_safe(note_info["title"].strip()) or "小红书笔记"
+    desc = _markdown_safe(" ".join(note_info.get("desc", "").split()))
+    lines = [f"**{title}**"]
+
+    if desc:
+        lines += ["", _clip(desc, XHS_DESC_LIMIT)]
+
+    return "\n".join(lines)
+
+
+async def _send_xiaohongshu_note(note_info: dict[str, Any]) -> None:
+    """发送小红书笔记：图文笔记发一条 Markdown；视频笔记下载后另发一条。"""
+    if note_info.get("pic_urls") or not note_info.get("video_url"):
+        await xiaohongshu_matcher.send(MessageSegment.markdown(build_note_markdown(note_info)))
         return
 
-    video_url = note_info.get("video_url")
-    if video_url:
-        video_data = await download_video(video_url)
-        await xiaohongshu_matcher.send(
-            MessageSegment.file_video(video_data, file_name=VIDEO_FILE_NAME)
-        )
+    video_data = await download_video(note_info["video_url"])
+    await xiaohongshu_matcher.send(
+        MessageSegment.file_video(video_data, file_name=VIDEO_FILE_NAME)
+    )
 
 
 @xiaohongshu_matcher.handle()
 async def handle_xiaohongshu_message(event: QQMessageEvent, state: T_State):
     """处理小红书消息"""
-    # 处理阶段检查 cookie 配置
-    if not config.xiaohongshu_cookie:
-        await xiaohongshu_matcher.finish("未配置小红书 cookie，无法解析笔记内容")
-
     url = await _extract_xiaohongshu_url(event, state)
 
     if not url:

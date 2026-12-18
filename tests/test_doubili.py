@@ -98,7 +98,7 @@ async def test_fetch_image_as_jpeg_transcodes_webp_png_to_jpeg(
 
     monkeypatch.setattr(doubili_module, "download_media", fake_download)
 
-    out = await doubili_module._fetch_image_as_jpeg(PIC_URL)
+    out = await doubili_module._fetch_image_as_jpeg(PIC_URL, headers=IOS_HEADER)
 
     assert out is not None
     data = out.getvalue()
@@ -111,13 +111,14 @@ async def test_fetch_image_as_jpeg_returns_none_on_download_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import src.plugins.doubili as doubili_module
+    from src.plugins.doubili import IOS_HEADER
 
     async def boom(url: str, headers=None) -> BytesIO:
         raise httpx.HTTPStatusError("403", request=None, response=None)  # type: ignore[arg-type]
 
     monkeypatch.setattr(doubili_module, "download_media", boom)
 
-    assert await doubili_module._fetch_image_as_jpeg(PIC_URL) is None
+    assert await doubili_module._fetch_image_as_jpeg(PIC_URL, headers=IOS_HEADER) is None
 
 
 async def test_douyin_empty_title_sends_first_image_only(
@@ -125,6 +126,7 @@ async def test_douyin_empty_title_sends_first_image_only(
 ) -> None:
     """无标题的图文作品不发送空标题；多图受 QQ 官方限制只发第一张，以 JPEG 字节上传。"""
     import src.plugins.doubili as doubili_module
+    from src.plugins.doubili import IOS_HEADER
     from src.plugins.doubili import douyin as douyin_module, douyin_matcher
 
     monkeypatch.setattr(
@@ -141,7 +143,8 @@ async def test_douyin_empty_title_sends_first_image_only(
 
     # 同样的输入走一遍真实的转码函数，构造出期望的消息段
     expected = MessageSegment.file_image(
-        await doubili_module._fetch_image_as_jpeg(PIC_URL), file_name="image.jpg"
+        await doubili_module._fetch_image_as_jpeg(PIC_URL, headers=IOS_HEADER),
+        file_name="image.jpg",
     )
     download.reset_mock()
 
@@ -216,7 +219,7 @@ async def test_extract_video_info_recognises_all_content_types(
     monkeypatch.setattr(douyin_module, "get_redirect_url", fake_redirect)
 
     # 真实分享文本：链接前后都有别的内容
-    text = f"9.79 恶心完了# 被小美迷惑的一天  https://v.douyin.com/48LBKXiRzQk/ 复制此链接，打开抖音搜索！"
+    text = "9.79 恶心完了# 被小美迷惑的一天  https://v.douyin.com/48LBKXiRzQk/ 复制此链接，打开抖音搜索！"
     assert await douyin_module.extract_video_info(text) == expected
 
 
@@ -456,56 +459,139 @@ async def test_download_media_raises_on_http_error(monkeypatch: pytest.MonkeyPat
 
 # ---------- 小红书 ----------
 
+XHS_LINK = "https://www.xiaohongshu.com/explore/abc123"
 
-async def test_xiaohongshu_sends_text_then_first_image(
+
+def _xhs_note(**overrides) -> dict:
+    note = {
+        "title": "笔记标题",
+        "desc": "正文内容",
+        "author": "作者",
+        "url": XHS_LINK,
+        "pic_urls": [PIC_URL, PIC_URL_2],
+    }
+    return {**note, **overrides}
+
+
+async def test_xiaohongshu_sends_one_markdown_with_title_and_desc(
     app: App, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """小红书笔记：标题+作者发一条文本，多图只发第一张。"""
+    """图文笔记只发一条 Markdown：加粗标题 + 正文，不带图片，不再「文字一条 + 图片一条」。"""
     from src.plugins.doubili import xiaohongshu as xhs_module, xiaohongshu_matcher
 
-    monkeypatch.setattr(doubili_config(), "xiaohongshu_cookie", "test-cookie", raising=False)
     monkeypatch.setattr(
-        xhs_module,
-        "get_note_info",
-        AsyncMock(
-            return_value={
-                "title": "笔记标题",
-                "author": "作者",
-                "pic_urls": [PIC_URL, PIC_URL_2],
-            }
-        ),
+        xhs_module, "get_note_info", AsyncMock(return_value=_xhs_note())
     )
 
     async with app.test_matcher(xiaohongshu_matcher) as ctx:
         bot = _bot(ctx)
-        event = qh.make_group_event("https://www.xiaohongshu.com/explore/abc123")
-
-        ctx.receive_event(bot, event)
-        ctx.should_pass_rule()
-        ctx.should_call_send(event, "笔记标题\n作者: 作者", bot=bot, result=None, exception=None)
-        ctx.should_call_send(
-            event, MessageSegment.image(PIC_URL), bot=bot, result=None, exception=None
-        )
-
-
-async def test_xiaohongshu_requires_cookie(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.plugins.doubili import xiaohongshu_matcher
-
-    monkeypatch.setattr(doubili_config(), "xiaohongshu_cookie", "", raising=False)
-
-    async with app.test_matcher(xiaohongshu_matcher) as ctx:
-        bot = _bot(ctx)
-        event = qh.make_group_event("https://www.xiaohongshu.com/explore/abc123")
+        event = qh.make_group_event(XHS_LINK)
 
         ctx.receive_event(bot, event)
         ctx.should_pass_rule()
         ctx.should_call_send(
             event,
-            "未配置小红书 cookie，无法解析笔记内容",
+            MessageSegment.markdown("**笔记标题**\n\n正文内容"),
             bot=bot,
             result=None,
             exception=None,
         )
+
+
+def test_note_markdown_clips_desc_at_limit() -> None:
+    """正文截到 250 字；笔记里的图片不进消息。"""
+    import src.plugins.doubili as doubili_module
+
+    md = doubili_module.build_note_markdown(
+        _xhs_note(desc="文" * 400, pic_urls=[f"https://example.com/{i}.jpg" for i in range(12)])
+    )
+
+    assert md == "**笔记标题**\n\n" + "文" * 249 + "…"
+
+
+def test_note_markdown_escapes_user_content() -> None:
+    """标题和正文是 UGC：* # ! [ ] < 这类字符会被 QQ Markdown 当语法，
+    且 QQ 不认反斜杠转义，必须替换掉，否则排版会乱。"""
+    import src.plugins.doubili as doubili_module
+
+    md = doubili_module.build_note_markdown(
+        _xhs_note(title="# 标题*[x]*", desc="第一行 <b>![y](u)\n第二行 _z_")
+    )
+
+    # 整个标题（含替换后的字符）都在加粗里，没有裸露的语法字符
+    assert md.startswith("**＃ 标题＊［x］＊**")
+    assert "*[" not in md.replace("**", "")
+    # 消息里已经没有我们自己的图片语法，任何 ![ 都只能是 UGC 漏出来的
+    assert "![" not in md
+    assert "第一行 ＜b＞！［y］(u) 第二行 ＿z＿" in md
+    # 正文压成单行：整条消息只有「标题」和「正文」两个段落
+    assert len(md.split("\n\n")) == 2
+
+
+def test_note_markdown_handles_empty_title_and_desc() -> None:
+    """无标题用兜底文案；无正文就不留空段落。"""
+    import src.plugins.doubili as doubili_module
+
+    assert (
+        doubili_module.build_note_markdown(_xhs_note(title="", desc="", pic_urls=[PIC_URL]))
+        == "**小红书笔记**"
+    )
+
+
+async def test_xiaohongshu_video_note_still_sends_video(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """视频笔记没有图可排进 Markdown，照旧下载后发视频。"""
+    import src.plugins.doubili as doubili_module
+    from src.plugins.doubili import xiaohongshu as xhs_module, xiaohongshu_matcher
+
+    monkeypatch.setattr(
+        xhs_module,
+        "get_note_info",
+        AsyncMock(return_value=_xhs_note(pic_urls=[], video_url="https://example.com/v.mp4")),
+    )
+    video = BytesIO(b"mp4data")
+    download = AsyncMock(return_value=video)
+    monkeypatch.setattr(doubili_module, "download_video", download)
+
+    async with app.test_matcher(xiaohongshu_matcher) as ctx:
+        bot = _bot(ctx)
+        event = qh.make_group_event(XHS_LINK)
+
+        ctx.receive_event(bot, event)
+        ctx.should_pass_rule()
+        ctx.should_call_send(
+            event,
+            MessageSegment.file_video(video, file_name=doubili_module.VIDEO_FILE_NAME),
+            bot=bot,
+            result=None,
+            exception=None,
+        )
+
+    download.assert_awaited_once_with("https://example.com/v.mp4")
+
+
+def test_xiaohongshu_initial_state_tolerates_js_literals() -> None:
+    """页面里的 __INITIAL_STATE__ 是 JS 字面量：有 undefined、new Set([])、new Map([[k, v]])，
+    直接 json.loads 会挂（线上就是这个报错）。"""
+    from src.plugins.doubili.xiaohongshu import XiaoHongShuParser
+
+    state_js = (
+        '{"a":undefined,"b":new Set([]),"c":new Map([["k","v"]]),'
+        '"note":{"noteDetailMap":{"n1":{"note":{"title":"t","desc":"d","type":"normal",'
+        '"imageList":[{"urlDefault":"http://img/1.webp"}],"user":{"nickname":"u"}}}}},'
+        '"noteFeedback":{"pendingNoteIds":new Set([])}}'
+    )
+    html = f"<html><script>window.__INITIAL_STATE__={state_js}</script></html>"
+
+    state = XiaoHongShuParser()._parse_initial_state(html)
+
+    assert state["a"] is None
+    assert state["b"] == []
+    assert state["c"] == [["k", "v"]]
+    note = state["note"]["noteDetailMap"]["n1"]["note"]
+    assert note["title"] == "t"
+    assert note["imageList"][0]["urlDefault"] == "http://img/1.webp"
 
 
 def doubili_config():
