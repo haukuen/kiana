@@ -8,6 +8,7 @@ class Config(BaseModel):
     enable_bilibili: bool = Field(default=True, description="是否解析 B 站链接")
     enable_douyin: bool = Field(default=True, description="是否解析抖音链接")
     enable_xiaohongshu: bool = Field(default=True, description="是否解析小红书链接")
+    enable_heybox: bool = Field(default=True, description="是否解析小黑盒链接")
     xiaohongshu_cookie: str = Field(
         default="", description="小红书 Cookie", json_schema_extra={"secret": True}
     )
@@ -43,6 +44,17 @@ class Config(BaseModel):
     )
     xiaohongshu_group_blacklist: list[str] = Field(
         default=[], description="小红书解析黑名单群(仅在 blacklist 模式生效)"
+    )
+
+    # Heybox 分群配置
+    heybox_group_mode: Literal["all", "whitelist", "blacklist"] = Field(
+        default="all", description="小黑盒解析的群组控制模式"
+    )
+    heybox_group_whitelist: list[str] = Field(
+        default=[], description="小黑盒解析白名单群(仅在 whitelist 模式生效)"
+    )
+    heybox_group_blacklist: list[str] = Field(
+        default=[], description="小黑盒解析黑名单群(仅在 blacklist 模式生效)"
     )
 
     BILIBILI_API_URL: str = "https://api.bilibili.com/x/player/playurl"

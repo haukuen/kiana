@@ -15,7 +15,7 @@ from PIL import Image
 
 from ..group_permission import create_platform_rule
 from ..qq_helpers import get_group_id, get_plain_text, get_user_id
-from . import bilibili, douyin, xiaohongshu
+from . import bilibili, douyin, heybox, xiaohongshu
 from .config import Config
 from .douyin import IOS_HEADER
 from .exceptions import (
@@ -29,7 +29,7 @@ from .exceptions import (
 __plugin_meta__ = PluginMetadata(
     name="doubili",
     description="视频解析",
-    usage="发送B站、抖音、小红书链接即可下载视频或图片",
+    usage="发送B站、抖音、小红书、小黑盒链接即可下载视频或图片",
     config=Config,
 )
 
@@ -38,8 +38,8 @@ config: Config = get_plugin_config(Config)
 # QQ 官方每条消息只能带一个媒体文件，抖音多图作品暂时只发第一张。
 MAX_IMAGES_PER_NOTE = 1
 
-# 小红书图文走 Markdown 消息（不带图片）；正文只发前这么多字，避免长笔记刷屏
-XHS_DESC_LIMIT = 250
+# 小红书、小黑盒的图文走 Markdown 消息；正文只发前这么多字，避免长文刷屏
+POST_TEXT_LIMIT = 250
 
 # 适配器对超过 10MB 的本地媒体改走分片上传，这条路必须带文件名，没给就用 "default"；
 # 无扩展名时 QQ 把视频显示成名为 default 的文件（issue #43），所以总是显式给 .mp4。
@@ -133,6 +133,7 @@ async def download_video(url: str, headers: dict | None = None) -> BytesIO:
 _bilibili_group_rule = create_platform_rule(lambda: config, "bilibili")
 _douyin_group_rule = create_platform_rule(lambda: config, "douyin")
 _xiaohongshu_group_rule = create_platform_rule(lambda: config, "xiaohongshu")
+_heybox_group_rule = create_platform_rule(lambda: config, "heybox")
 
 
 def _log_matcher_event(
@@ -462,7 +463,7 @@ def build_note_markdown(note_info: dict[str, Any]) -> str:
     lines = [f"**{title}**"]
 
     if desc:
-        lines += ["", _clip(desc, XHS_DESC_LIMIT)]
+        lines += ["", _clip(desc, POST_TEXT_LIMIT)]
 
     return "\n".join(lines)
 
@@ -474,9 +475,7 @@ async def _send_xiaohongshu_note(note_info: dict[str, Any]) -> None:
         return
 
     video_data = await download_video(note_info["video_url"])
-    await xiaohongshu_matcher.send(
-        MessageSegment.file_video(video_data, file_name=VIDEO_FILE_NAME)
-    )
+    await xiaohongshu_matcher.send(MessageSegment.file_video(video_data, file_name=VIDEO_FILE_NAME))
 
 
 @xiaohongshu_matcher.handle()
@@ -505,3 +504,135 @@ async def handle_xiaohongshu_message(event: QQMessageEvent, state: T_State):
         logger.opt(exception=True).error(f"处理小红书笔记失败: {e}")
         # 向用户发送友好提示
         await xiaohongshu_matcher.finish("内容处理失败，请稍后重试")
+
+
+async def is_heybox_link(event: QQMessageEvent, state: T_State) -> bool:
+    """检查是否为小黑盒链接（仅内容检查）
+
+    检测阶段提取的 link_id 会存入 state["card_url"]，避免处理阶段重复解析。
+    """
+    message = get_plain_text(event)
+    if message and any(pattern.search(message) for pattern in heybox.PATTERNS.values()):
+        state["card_url"] = message
+        return True
+    return False
+
+
+# 小黑盒消息匹配器
+heybox_matcher = on_message(
+    rule=Rule(_heybox_group_rule, is_heybox_link),
+    priority=5,
+    block=True,  # 匹配成功后阻止后续 matcher 执行,避免重复处理
+)
+
+
+async def _send_heybox_images(pic_urls: list[str]) -> None:
+    """发送小黑盒图文的第一张图
+
+    原图是 PNG / webp / GIF。QQ 官方文档列出的图片格式只有 png/jpg，所以 PNG、webp 走
+    「本地下载 → 转 JPEG → 上传字节」（见 :func:`_fetch_image_as_jpeg`）；GIF 转成 JPEG
+    会丢动画，原字节直接发。
+    """
+    url = pic_urls[0]
+    try:
+        if url.lower().endswith(".gif"):
+            image = await download_media(url)
+            await heybox_matcher.send(MessageSegment.file_image(image, file_name="image.gif"))
+        else:
+            image = await _fetch_image_as_jpeg(url)
+            if image is None:
+                await heybox_matcher.finish("图片下载失败")
+                return
+            await heybox_matcher.send(MessageSegment.file_image(image, file_name="image.jpg"))
+    except MatcherException:
+        raise
+    except Exception as e:
+        error_str = str(e)
+        if "timeout" in error_str.lower() or "NetWorkError" in error_str:
+            logger.warning(f"发送图片超时，但可能已发送: {e}")
+        else:
+            logger.opt(exception=True).error(f"发送图片失败: {e}")
+            await heybox_matcher.finish("图片发送失败")
+
+
+@heybox_matcher.handle()
+async def handle_heybox_message(event: QQMessageEvent, state: T_State):
+    """处理小黑盒消息
+
+    图文帖：标题 + 作者 + 正文发一条文本，第一张图另发一条。
+    视频帖：标题 + 作者发一条文本，视频另发一条。
+    """
+    message = state.get("card_url") or get_plain_text(event)
+    link_id = heybox.extract_link_id(message)
+    if not link_id:
+        _log_matcher_event("Heybox", event, success=False, message="未提取到 link_id")
+        await heybox_matcher.finish("未找到有效的小黑盒链接")
+
+    _log_matcher_event("Heybox", event, link_id, id_type="link_id")
+
+    try:
+        post = await heybox.parse_post(link_id)
+        if post.video_url:
+            await _send_heybox_video_post(post)
+        else:
+            await _send_heybox_image_post(post)
+
+    except DoubiliError as e:
+        logger.warning(f"小黑盒帖子获取失败: {e}")
+        await heybox_matcher.finish(get_doubili_failure_message("小黑盒", e))
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.opt(exception=True).error(f"处理小黑盒帖子失败: {e}")
+        await heybox_matcher.finish("内容处理失败，请稍后重试")
+
+
+def build_post_markdown(post: heybox.PostResult) -> str:
+    """把小黑盒图文排成一条 Markdown：加粗标题 + 作者 + 正文前 N 字。
+
+    和小红书一样先做 Markdown 转义。正文保留段落换行，但段落之间不留空行，
+    否则一条消息会被撑得很高。
+    """
+    title = _markdown_safe(post.title.strip()) or "小黑盒帖子"
+    lines = [f"**{title}**"]
+    if author := _markdown_safe(post.author.strip()):
+        lines += [f"作者: {author}"]
+    text = "\n".join(
+        line for line in _markdown_safe(post.text.strip()).splitlines() if line.strip()
+    )
+    if text:
+        lines += ["", _clip(text, POST_TEXT_LIMIT)]
+    return "\n".join(lines)
+
+
+async def _send_heybox_video_post(post: heybox.PostResult) -> None:
+    """视频帖：标题 + 作者发一条 Markdown，视频另发一条"""
+    if post.video_duration > config.MAX_VIDEO_DURATION:
+        raise VideoDurationExceededError(post.video_duration, config.MAX_VIDEO_DURATION)
+    await heybox_matcher.send(MessageSegment.markdown(build_post_markdown(post)))
+    await _send_heybox_video(post.video_url)
+
+
+async def _send_heybox_image_post(post: heybox.PostResult) -> None:
+    """图文帖：标题 + 作者 + 正文发一条 Markdown，第一张图另发一条"""
+    await heybox_matcher.send(MessageSegment.markdown(build_post_markdown(post)))
+    if post.pic_urls:
+        await _send_heybox_images(post.pic_urls)
+
+
+async def _send_heybox_video(video_url: str) -> None:
+    """发送小黑盒视频"""
+    video_data = await download_video(video_url)
+    try:
+        await heybox_matcher.finish(
+            MessageSegment.file_video(video_data, file_name=VIDEO_FILE_NAME)
+        )
+    except MatcherException:
+        raise
+    except Exception as e:
+        error_str = str(e)
+        if "timeout" in error_str.lower() or "NetWorkError" in error_str:
+            logger.warning(f"发送视频超时，但可能已发送: {e}")
+        else:
+            logger.opt(exception=True).error(f"发送视频失败: {e}")
+            await heybox_matcher.finish("视频发送失败")
