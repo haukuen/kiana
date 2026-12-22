@@ -85,6 +85,8 @@ class MarketQuote:
     amount: float
     """成交额，元"""
     history: pd.DataFrame
+    quote_time: datetime | None = None
+    """报价时间（qt[30]，北京时间）。休市时停在最后一个交易时点；解析不了为 None"""
 
 
 def to_tencent_symbol(code: str) -> str:
@@ -117,7 +119,7 @@ def _parse_tencent_kline(symbol: str, payload: dict) -> MarketQuote | None:
         history[col] = pd.to_numeric(history[col])
     history["涨跌幅"] = history["收盘"].pct_change() * 100
 
-    # qt 字段位置：1 名称 3 现价 4 昨收 5 今开 6 成交量 31 涨跌 32 涨跌幅 33 最高 34 最低 37 成交额(万)
+    # qt 字段位置：1 名称 3 现价 4 昨收 5 今开 6 成交量 30 报价时间 31 涨跌 32 涨跌幅 33 最高 34 最低 37 成交额(万)
     # 腾讯的成交量其余板块都是「手」，唯独科创板（688/689）是「股」，统一换算成手
     volume = float(qt[6])
     if symbol.startswith(_STAR_MARKET_PREFIXES):
@@ -135,7 +137,16 @@ def _parse_tencent_kline(symbol: str, payload: dict) -> MarketQuote | None:
         volume=volume,
         amount=float(qt[37]) * 10000,
         history=history,
+        quote_time=_parse_quote_time(qt[30]),
     )
+
+
+def _parse_quote_time(raw: object) -> datetime | None:
+    """解析 qt[30] 报价时间，形如 ``20261222161427``；格式不对返回 None"""
+    try:
+        return datetime.strptime(str(raw), "%Y%m%d%H%M%S")
+    except ValueError:
+        return None
 
 
 async def get_market_quote(code: str, days: int) -> MarketQuote | None:

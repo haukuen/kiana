@@ -1,3 +1,8 @@
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pandas as pd
 import pytest
 
 
@@ -417,6 +422,225 @@ def test_format_market_quote(code, code_type, expected_price, expected_change):
     # 第一行没有前收盘、算不出涨跌幅，不显示
     assert lines[-2].startswith("2026-12-11: -0.50%")
     assert lines[-1].startswith("2026-12-10: +3.05%")
+
+
+# ---------- 指数定时播报 ----------
+
+
+def _shanghai_quote(quote_time: str = "20261222161427") -> object:
+    """上证指数收盘快照：3603.06（-0.58%）。``quote_time`` 传空串模拟解析不了。"""
+    from src.plugins.fund.data_fetcher import MarketQuote
+
+    parsed = datetime.strptime(quote_time, "%Y%m%d%H%M%S") if quote_time else None
+    return MarketQuote(
+        name="上证指数",
+        price=3603.06,
+        prev_close=3624.26,
+        open=3620.39,
+        high=3627.82,
+        low=3595.26,
+        change=-21.20,
+        change_pct=-0.58,
+        volume=409394689.0,
+        amount=644_187_410_000.0,
+        history=pd.DataFrame(),
+        quote_time=parsed,
+    )
+
+
+def test_parse_tencent_kline_reads_quote_time():
+    """qt[30] 是报价时间；测试 helper 里是空串，要解析成 None 而不是抛。"""
+    from src.plugins.fund.data_fetcher import _parse_tencent_kline
+
+    payload = _tencent_payload("sz002240")
+    payload["data"]["sz002240"]["qt"]["sz002240"][30] = "20261222150000"
+    assert _parse_tencent_kline("sz002240", payload).quote_time == datetime(2026, 12, 22, 15, 0)
+
+    assert _parse_tencent_kline("sz002240", _tencent_payload("sz002240")).quote_time is None
+
+
+@pytest.mark.parametrize(
+    ("quote_time", "today", "expected"),
+    [
+        ("20261222161427", datetime(2026, 12, 22, 15, 5), True),  # 今天开的市
+        ("20261221161427", datetime(2026, 12, 22, 15, 5), False),  # 昨天收盘后今天休市
+        ("20261222161427", datetime(2026, 12, 23, 11, 35), False),  # 跨天了
+        ("", datetime(2026, 12, 22, 15, 5), True),  # 解析不了按交易日处理
+    ],
+)
+def test_is_trading_day(quote_time: str, today: datetime, expected: bool):
+    from src.plugins.fund.broadcast import is_trading_day
+
+    assert is_trading_day(_shanghai_quote(quote_time), today) is expected
+
+
+def test_build_broadcast_message():
+    from src.plugins.fund.broadcast import build_broadcast_message
+
+    assert build_broadcast_message("000001.SH", _shanghai_quote()) == (
+        "**上证指数**\n3603.06（-0.58%）\n今开 3620.39  最高 3627.82  最低 3595.26\n成交额 6441.87亿"
+    )
+
+
+def test_build_broadcast_message_escapes_markdown_in_name():
+    from src.plugins.fund.broadcast import build_broadcast_message
+
+    quote = _shanghai_quote()
+    quote.name = "上*证_指数"
+    assert build_broadcast_message("000001.SH", quote).startswith("**上＊证＿指数**")
+
+
+async def test_run_broadcast_skips_closed_day(monkeypatch: pytest.MonkeyPatch):
+    """休市日：报价时间不是今天，不发也不请求发送。"""
+    from datetime import datetime as dt
+
+    from src.plugins.fund import broadcast
+
+    config = SimpleNamespace(
+        fund_enable_broadcast=True,
+        fund_broadcast_codes=["000001.SH"],
+        fund_broadcast_groups=["g1"],
+        fund_broadcast_users=[],
+    )
+    monkeypatch.setattr(broadcast, "get_plugin_config_cached", lambda: config)
+    monkeypatch.setattr(
+        broadcast, "fetch_broadcast_quote", AsyncMock(return_value=_shanghai_quote())
+    )
+    send = AsyncMock()
+    monkeypatch.setattr(broadcast, "send_broadcast", send)
+
+    class _FakeDt(dt):
+        @classmethod
+        def now(cls, tz=None):
+            return dt(2026, 12, 23, 11, 35)
+
+    monkeypatch.setattr(broadcast, "datetime", _FakeDt)
+
+    await broadcast.run_broadcast("noon")
+
+    send.assert_not_awaited()
+
+
+async def test_run_broadcast_sends_to_configured_targets(monkeypatch: pytest.MonkeyPatch):
+    from datetime import datetime as dt
+
+    from src.plugins.fund import broadcast
+
+    config = SimpleNamespace(
+        fund_enable_broadcast=True,
+        fund_broadcast_codes=["000001.SH"],
+        fund_broadcast_groups=["g1", "g2"],
+        fund_broadcast_users=["u1"],
+    )
+    monkeypatch.setattr(broadcast, "get_plugin_config_cached", lambda: config)
+    monkeypatch.setattr(
+        broadcast, "fetch_broadcast_quote", AsyncMock(return_value=_shanghai_quote())
+    )
+    send = AsyncMock()
+    monkeypatch.setattr(broadcast, "send_broadcast", send)
+
+    class _FakeDt(dt):
+        @classmethod
+        def now(cls, tz=None):
+            return dt(2026, 12, 22, 15, 5)
+
+    monkeypatch.setattr(broadcast, "datetime", _FakeDt)
+
+    await broadcast.run_broadcast("close")
+
+    send.assert_awaited_once_with(
+        [
+            "**上证指数**\n3603.06（-0.58%）\n今开 3620.39  最高 3627.82  最低 3595.26\n"
+            "成交额 6441.87亿"
+        ],
+        ["g1", "g2"],
+        ["u1"],
+    )
+
+
+async def test_run_broadcast_does_nothing_when_disabled(monkeypatch: pytest.MonkeyPatch):
+    from src.plugins.fund import broadcast
+
+    config = SimpleNamespace(fund_enable_broadcast=False)
+    monkeypatch.setattr(broadcast, "get_plugin_config_cached", lambda: config)
+    fetch = AsyncMock()
+    monkeypatch.setattr(broadcast, "fetch_broadcast_quote", fetch)
+
+    await broadcast.run_broadcast("noon")
+
+    fetch.assert_not_awaited()
+
+
+async def test_send_broadcast_pushes_markdown_to_each_target(monkeypatch: pytest.MonkeyPatch):
+    """主动推送用 send_to_group / send_to_c2c，每个目标各发一条 Markdown。"""
+    from nonebot.adapters.qq import MessageSegment
+
+    from src.plugins.fund import broadcast
+
+    bot = SimpleNamespace(send_to_group=AsyncMock(), send_to_c2c=AsyncMock())
+    monkeypatch.setattr(broadcast, "_get_qq_bot", lambda: bot)
+
+    await broadcast.send_broadcast(["msg"], ["g1"], ["u1", "u2"])
+
+    assert bot.send_to_group.await_count == 1
+    assert bot.send_to_group.await_args.kwargs["group_openid"] == "g1"
+    assert bot.send_to_c2c.await_count == 2
+    assert bot.send_to_c2c.await_args.kwargs["openid"] == "u2"
+    assert bot.send_to_group.await_args.kwargs["message"] == MessageSegment.markdown("msg")
+
+
+async def test_send_broadcast_continues_when_one_target_fails(monkeypatch: pytest.MonkeyPatch):
+    from src.plugins.fund import broadcast
+
+    bot = SimpleNamespace(
+        send_to_group=AsyncMock(side_effect=[RuntimeError("closed"), None]),
+        send_to_c2c=AsyncMock(),
+    )
+    monkeypatch.setattr(broadcast, "_get_qq_bot", lambda: bot)
+
+    await broadcast.send_broadcast(["msg"], ["g1", "g2"], [])
+
+    assert bot.send_to_group.await_count == 2
+
+
+def test_add_cron_job_registers_and_clears(monkeypatch: pytest.MonkeyPatch):
+    """cron 从 HH:MM 注册，时区 Asia/Shanghai；格式不对只 warning；重注册先清旧的。"""
+    from apscheduler.triggers.cron import CronTrigger
+
+    from src.plugins.fund import broadcast
+
+    class _FakeScheduler:
+        jobs: dict[str, object] = {}
+        running = True
+
+        def get_job(self, job_id):
+            return self.jobs.get(job_id)
+
+        def remove_job(self, job_id):
+            self.jobs.pop(job_id, None)
+
+        def add_job(self, func, trigger, args, id, replace_existing, misfire_grace_time):
+            job = SimpleNamespace(next_run_time=datetime(2026, 12, 23, 11, 35))
+            self.jobs[id] = (func, trigger, args)
+            return job
+
+    fake = _FakeScheduler()
+    monkeypatch.setattr(broadcast, "scheduler", fake)
+
+    broadcast._add_cron_job("noon", "11:35", "noon")
+    assert "noon" in fake.jobs
+    trigger = fake.jobs["noon"][1]
+    assert isinstance(trigger, CronTrigger)
+    assert str(trigger.timezone) == "Asia/Shanghai"
+
+    broadcast._add_cron_job("noon", "12:00", "noon")  # 重注册
+    assert list(fake.jobs) == ["noon"]
+
+    broadcast._add_cron_job("bad", "25:99", "bad")  # 不合法
+    assert "bad" not in fake.jobs
+
+    broadcast._clear_job("noon")
+    assert fake.jobs == {}
 
 
 if __name__ == "__main__":

@@ -41,3 +41,25 @@ class Config(BaseModel):
     fund_holdings_button: bool = Field(
         default=True, description="十大重仓股不附带时，是否在场外基金回复下挂查看按钮"
     )
+
+    # 指数定时播报：中午闭市、下午闭市各推一次。休市日（报价时间不是今天）不发。
+    fund_enable_broadcast: bool = Field(default=False, description="是否启用指数定时播报")
+    fund_broadcast_codes: list[str] = Field(
+        default=["000001.SH"], description="播报的指数代码", max_length=5
+    )
+    fund_broadcast_noon_time: str = Field(
+        default="11:35", description="午间播报时间（HH:MM，北京时间），留空则不播"
+    )
+    fund_broadcast_close_time: str = Field(
+        default="15:05", description="收盘播报时间（HH:MM，北京时间），留空则不播"
+    )
+    fund_broadcast_groups: list[str] = Field(
+        default=[],
+        description="播报目标群 openid 列表",
+        json_schema_extra={"openid": "group"},
+    )
+    fund_broadcast_users: list[str] = Field(
+        default=[],
+        description="播报目标用户 openid 列表（私聊）",
+        json_schema_extra={"openid": "user"},
+    )

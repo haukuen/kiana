@@ -26,6 +26,7 @@ from nonebot.rule import Rule
 
 from ..group_permission import create_group_rule
 from ..qq_helpers import get_group_id, get_plain_text, regex_rule
+from . import broadcast
 from .code_identifier import CodeType, identify_code_type
 from .config import Config
 from .queries import query_by_code_type, query_fund_holdings
