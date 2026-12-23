@@ -477,9 +477,12 @@ def test_is_trading_day(quote_time: str, today: datetime, expected: bool):
 def test_build_broadcast_message():
     from src.plugins.fund.broadcast import build_broadcast_message
 
-    assert build_broadcast_message("000001.SH", _shanghai_quote()) == (
-        "**上证指数**\n3603.06（-0.58%）\n今开 3620.39  最高 3627.82  最低 3595.26\n成交额 6441.87亿"
+    quote = _shanghai_quote()
+    assert build_broadcast_message("000001.SH", quote, "close") == (
+        "**上证指数**\n已收盘\n3603.06（-0.58%）\n"
+        "今开 3620.39  最高 3627.82  最低 3595.26\n成交额 6441.87亿"
     )
+    assert build_broadcast_message("000001.SH", quote, "noon").splitlines()[1] == "午间休市"
 
 
 def test_build_broadcast_message_escapes_markdown_in_name():
@@ -550,12 +553,46 @@ async def test_run_broadcast_sends_to_configured_targets(monkeypatch: pytest.Mon
 
     send.assert_awaited_once_with(
         [
-            "**上证指数**\n3603.06（-0.58%）\n今开 3620.39  最高 3627.82  最低 3595.26\n"
+            "**上证指数**\n已收盘\n3603.06（-0.58%）\n今开 3620.39  最高 3627.82  最低 3595.26\n"
             "成交额 6441.87亿"
         ],
         ["g1", "g2"],
         ["u1"],
     )
+
+
+async def test_run_broadcast_noon_labels_noon_session(monkeypatch: pytest.MonkeyPatch):
+    """午间播报的文案带「午间休市」，不是「已收盘」。"""
+    from datetime import datetime as dt
+
+    from src.plugins.fund import broadcast
+
+    config = SimpleNamespace(
+        fund_enable_broadcast=True,
+        fund_broadcast_codes=["000001.SH"],
+        fund_broadcast_groups=["g1"],
+        fund_broadcast_users=[],
+    )
+    monkeypatch.setattr(broadcast, "get_plugin_config_cached", lambda: config)
+    monkeypatch.setattr(
+        broadcast, "fetch_broadcast_quote", AsyncMock(return_value=_shanghai_quote())
+    )
+    send = AsyncMock()
+    monkeypatch.setattr(broadcast, "send_broadcast", send)
+
+    class _FakeDt(dt):
+        @classmethod
+        def now(cls, tz=None):
+            return dt(2026, 12, 22, 11, 35)
+
+    monkeypatch.setattr(broadcast, "datetime", _FakeDt)
+
+    await broadcast.run_broadcast("noon")
+
+    send.assert_awaited_once()
+    assert send.await_args is not None
+    text = send.await_args.args[0][0]
+    assert text.splitlines()[:2] == ["**上证指数**", "午间休市"]
 
 
 async def test_run_broadcast_does_nothing_when_disabled(monkeypatch: pytest.MonkeyPatch):

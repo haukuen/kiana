@@ -39,11 +39,23 @@ def is_trading_day(quote: MarketQuote, now: datetime) -> bool:
     return quote.quote_time.date() == now.date()
 
 
-def build_broadcast_message(code: str, quote: MarketQuote) -> str:
-    """一条 Markdown：加粗名称 + 点位（涨跌幅）+ 今开 / 最高 / 最低 + 成交额"""
+# 两类播报对应的阶段文案。阶段由触发时间点决定，从行情数据上推导不出来：
+# 午间的快照和收盘的快照长得一样。
+_SESSION_LABELS = {"noon": "午间休市", "close": "已收盘"}
+
+
+def build_broadcast_message(code: str, quote: MarketQuote, session: str = "close") -> str:
+    """一条 Markdown：加粗名称 + 阶段 + 点位（涨跌幅）+ 今开 / 最高 / 最低 + 成交额
+
+    Args:
+        code: 指数代码，原样保留以兼容旧调用
+        quote: 行情快照
+        session: ``noon``（午间休市）或 ``close``（已收盘）
+    """
     safe_name = quote.name.replace("*", "＊").replace("_", "＿").strip()
     lines = [
         f"**{safe_name}**",
+        _SESSION_LABELS.get(session, session),
         f"{quote.price:.2f}（{_signed(quote.change_pct, 2)}%）",
         f"今开 {quote.open:.2f}  最高 {quote.high:.2f}  最低 {quote.low:.2f}",
         f"成交额 {_format_volume(quote.amount)}",
@@ -101,7 +113,7 @@ async def run_broadcast(session: str) -> None:
         if not is_trading_day(quote, now):
             logger.info(f"[播报] {code} 今日休市，{session} 不发")
             continue
-        messages.append(build_broadcast_message(code, quote))
+        messages.append(build_broadcast_message(code, quote, session))
     if not messages:
         logger.info(f"[播报] {session} 没有可发的内容")
         return
