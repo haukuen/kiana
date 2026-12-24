@@ -265,13 +265,19 @@
     setup(props, { emit }) {
       const tab = ref("group");
       const fmt = (ts) => (ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "");
+      // 输入过程直接改 row.note（否则 el-input 每次重渲染都会把 DOM 清回原值），
+      // 失焦 / 回车（change）时才和已保存的值比较，不同才发请求；失败回滚到已保存的值。
+      // savedNote 是加载名录时写进每行的服务端值（见 loadDirectory），输入过程不会动它。
       const saveNote = async (kind, row, note) => {
-        if ((row.note || "") === note) return;
+        if ((row.savedNote || "") === note) return;
         try {
           await api("PUT", `/directory/${kind}/${encodeURIComponent(row.openid)}`, { note });
-          row.note = note || null;
+          row.savedNote = note;
           ElMessage.success("备注已保存");
-        } catch (e) { ElMessage.error(e.message); }
+        } catch (e) {
+          ElMessage.error(e.message);
+          row.note = row.savedNote;
+        }
       };
       const remove = async (kind, row) => {
         try {
@@ -302,8 +308,9 @@
           <el-table v-else :data="directory[kind]" class="dir-table" size="small">
             <el-table-column label="备注" min-width="180">
               <template #default="{ row }">
+                <!-- 必须回写 row.note：只监听 change 的话 el-input 每次重渲染都会把 DOM 清回原值 -->
                 <el-input :model-value="row.note || ''" size="small" placeholder="写个备注"
-                  @change="saveNote(kind, row, $event)" />
+                  @update:model-value="row.note = $event" @change="saveNote(kind, row, $event)" />
               </template>
             </el-table-column>
             <el-table-column v-if="kind === 'user'" prop="name" label="昵称" min-width="110" />
@@ -420,7 +427,10 @@
       }
 
       async function loadDirectory() {
-        directory.value = await api("GET", "/directory");
+        const data = await api("GET", "/directory");
+        // 每行记下服务端当前的备注，供保存时判断"有没有改"（row.note 本身会被输入过程改掉）
+        for (const list of Object.values(data)) for (const row of list) row.savedNote = row.note || "";
+        directory.value = data;
       }
 
       async function loadAll() {
