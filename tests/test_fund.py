@@ -483,6 +483,10 @@ def test_build_broadcast_message():
         "今开 3620.39  最高 3627.82  最低 3595.26\n成交额 6441.87亿"
     )
     assert build_broadcast_message("000001.SH", quote, "noon").splitlines()[1] == "午间休市"
+    # 传 total_amount 时写三市合计
+    assert build_broadcast_message("000001.SH", quote, "close", 861_700_000_000.0).endswith(
+        "\n沪深京成交额 8617.00亿"
+    )
 
 
 def test_build_broadcast_message_escapes_markdown_in_name():
@@ -524,9 +528,25 @@ async def test_run_broadcast_skips_closed_day(monkeypatch: pytest.MonkeyPatch):
     send.assert_not_awaited()
 
 
-async def test_run_broadcast_sends_to_configured_targets(monkeypatch: pytest.MonkeyPatch):
+def _quote_with_amount(amount: float, name: str):
+    from dataclasses import replace
+
+    return replace(_shanghai_quote(), amount=amount, name=name)
+
+
+def _patch_trading_now(monkeypatch: pytest.MonkeyPatch, at: tuple[int, ...]):
     from datetime import datetime as dt
 
+    class _FakeDt(dt):
+        @classmethod
+        def now(cls, tz=None):
+            return dt(*at)
+
+    monkeypatch.setattr("src.plugins.fund.broadcast.datetime", _FakeDt)
+
+
+async def test_run_broadcast_sends_to_configured_targets(monkeypatch: pytest.MonkeyPatch):
+    """成交额行为三市合计（6441.87 + 5000 + 50 = 11491.87 亿）。"""
     from src.plugins.fund import broadcast
 
     config = SimpleNamespace(
@@ -535,30 +555,83 @@ async def test_run_broadcast_sends_to_configured_targets(monkeypatch: pytest.Mon
         fund_broadcast_groups=["g1", "g2"],
         fund_broadcast_users=["u1"],
     )
+    quotes = {
+        "000001.SH": _shanghai_quote(),
+        "399001.SZ": _quote_with_amount(500_000_000_000.0, "深证成指"),
+        "899050.BJ": _quote_with_amount(5_000_000_000.0, "北证50"),
+    }
     monkeypatch.setattr(broadcast, "get_plugin_config_cached", lambda: config)
-    monkeypatch.setattr(
-        broadcast, "fetch_broadcast_quote", AsyncMock(return_value=_shanghai_quote())
-    )
+    fetch = AsyncMock(side_effect=lambda code: quotes[code])
+    monkeypatch.setattr(broadcast, "fetch_broadcast_quote", fetch)
     send = AsyncMock()
     monkeypatch.setattr(broadcast, "send_broadcast", send)
-
-    class _FakeDt(dt):
-        @classmethod
-        def now(cls, tz=None):
-            return dt(2026, 12, 22, 15, 5)
-
-    monkeypatch.setattr(broadcast, "datetime", _FakeDt)
+    _patch_trading_now(monkeypatch, (2026, 12, 22, 15, 5))
 
     await broadcast.run_broadcast("close")
 
     send.assert_awaited_once_with(
         [
             "**上证指数**\n已收盘\n3603.06（-0.58%）\n今开 3620.39  最高 3627.82  最低 3595.26\n"
-            "成交额 6441.87亿"
+            "沪深京成交额 11491.87亿"
         ],
         ["g1", "g2"],
         ["u1"],
     )
+
+
+async def test_run_broadcast_reuses_configured_market_index_for_total(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """已配置深成指时复用其快照，不重复请求。"""
+    from src.plugins.fund import broadcast
+
+    config = SimpleNamespace(
+        fund_enable_broadcast=True,
+        fund_broadcast_codes=["000001.SH", "399001.SZ"],
+        fund_broadcast_groups=["g1"],
+        fund_broadcast_users=[],
+    )
+    quotes = {
+        "000001.SH": _shanghai_quote(),
+        "399001.SZ": _quote_with_amount(500_000_000_000.0, "深证成指"),
+        "899050.BJ": _quote_with_amount(5_000_000_000.0, "北证50"),
+    }
+    monkeypatch.setattr(broadcast, "get_plugin_config_cached", lambda: config)
+    fetch = AsyncMock(side_effect=lambda code: quotes[code])
+    monkeypatch.setattr(broadcast, "fetch_broadcast_quote", fetch)
+    send = AsyncMock()
+    monkeypatch.setattr(broadcast, "send_broadcast", send)
+    _patch_trading_now(monkeypatch, (2026, 12, 22, 15, 5))
+
+    await broadcast.run_broadcast("close")
+
+    assert fetch.await_count == 3
+    lines = [m.splitlines()[-1] for m in send.await_args.args[0]]
+    assert lines == ["沪深京成交额 11491.87亿", "沪深京成交额 11491.87亿"]
+
+
+async def test_run_broadcast_falls_back_when_one_market_missing(monkeypatch: pytest.MonkeyPatch):
+    """任一市场快照缺失时退回单指数成交额。"""
+    from src.plugins.fund import broadcast
+
+    config = SimpleNamespace(
+        fund_enable_broadcast=True,
+        fund_broadcast_codes=["000001.SH"],
+        fund_broadcast_groups=["g1"],
+        fund_broadcast_users=[],
+    )
+    quotes = {"000001.SH": _shanghai_quote(), "399001.SZ": None}
+    monkeypatch.setattr(broadcast, "get_plugin_config_cached", lambda: config)
+    monkeypatch.setattr(
+        broadcast, "fetch_broadcast_quote", AsyncMock(side_effect=lambda code: quotes[code])
+    )
+    send = AsyncMock()
+    monkeypatch.setattr(broadcast, "send_broadcast", send)
+    _patch_trading_now(monkeypatch, (2026, 12, 22, 15, 5))
+
+    await broadcast.run_broadcast("close")
+
+    assert send.await_args.args[0][0].endswith("\n成交额 6441.87亿")
 
 
 async def test_run_broadcast_noon_labels_noon_session(monkeypatch: pytest.MonkeyPatch):

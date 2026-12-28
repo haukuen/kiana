@@ -15,7 +15,7 @@ from apscheduler.triggers.cron import CronTrigger
 from nonebot import get_bots, get_driver, logger, require
 from nonebot.adapters.qq import Bot as QQBot, MessageSegment
 
-from .data_fetcher import MarketQuote, get_market_quote
+from .data_fetcher import MarketQuote, get_market_quote, to_tencent_symbol
 from .formatters import _format_volume, _signed
 from .runtime import get_plugin_config_cached
 
@@ -27,6 +27,10 @@ _CLOSE_JOB_ID = "fund_broadcast_close"
 
 # 播报只要当天快照；多取几天是为了第一行能算出前收盘
 _HISTORY_DAYS = 5
+
+# 腾讯指数的成交额是所属交易所口径而非成分股口径（实测深成指 == 深证综指、北证50 == 全北交所个股合计），
+# 上证 + 深成指 + 北证50 相加即沪深京三市合计。
+_MARKET_AMOUNT_CODES = ("000001.SH", "399001.SZ", "899050.BJ")
 
 
 def is_trading_day(quote: MarketQuote, now: datetime) -> bool:
@@ -44,21 +48,31 @@ def is_trading_day(quote: MarketQuote, now: datetime) -> bool:
 _SESSION_LABELS = {"noon": "午间休市", "close": "已收盘"}
 
 
-def build_broadcast_message(code: str, quote: MarketQuote, session: str = "close") -> str:
-    """一条 Markdown：加粗名称 + 阶段 + 点位（涨跌幅）+ 今开 / 最高 / 最低 + 成交额
+def build_broadcast_message(
+    code: str,
+    quote: MarketQuote,
+    session: str = "close",
+    total_amount: float | None = None,
+) -> str:
+    """生成一条指数播报的 Markdown。
 
     Args:
-        code: 指数代码，原样保留以兼容旧调用
+        code: 指数代码，未参与文案生成，仅为兼容调用方签名
         quote: 行情快照
         session: ``noon``（午间休市）或 ``close``（已收盘）
+        total_amount: 沪深京成交额（元）；传入显示三市合计，None 显示该指数成交额
     """
     safe_name = quote.name.replace("*", "＊").replace("_", "＿").strip()
+    if total_amount is None:
+        amount_line = f"成交额 {_format_volume(quote.amount)}"
+    else:
+        amount_line = f"沪深京成交额 {_format_volume(total_amount)}"
     lines = [
         f"**{safe_name}**",
         _SESSION_LABELS.get(session, session),
         f"{quote.price:.2f}（{_signed(quote.change_pct, 2)}%）",
         f"今开 {quote.open:.2f}  最高 {quote.high:.2f}  最低 {quote.low:.2f}",
-        f"成交额 {_format_volume(quote.amount)}",
+        amount_line,
     ]
     return "\n".join(lines)
 
@@ -99,24 +113,43 @@ def _get_qq_bot() -> QQBot | None:
     return None
 
 
+async def _fetch_total_amount(fetched: dict[str, MarketQuote]) -> float | None:
+    """沪深京三市成交额合计（元）；任一市场缺失返回 None。"""
+    total = 0.0
+    for code in _MARKET_AMOUNT_CODES:
+        quote = fetched.get(to_tencent_symbol(code)) or await fetch_broadcast_quote(code)
+        if quote is None:
+            logger.warning(f"[播报] 拿不到 {code} 的成交额，本次合计不可用")
+            return None
+        total += quote.amount
+    return total
+
+
 async def run_broadcast(session: str) -> None:
     """执行一次播报。``session`` 只用于日志（noon / close）。"""
     config = get_plugin_config_cached()
     if not config.fund_enable_broadcast:
         return
     now = datetime.now()
-    messages: list[str] = []
+    fetched: dict[str, MarketQuote] = {}
+    tradable: list[tuple[str, MarketQuote]] = []
     for code in config.fund_broadcast_codes:
         quote = await fetch_broadcast_quote(code)
         if quote is None:
             continue
+        fetched.setdefault(to_tencent_symbol(code), quote)
         if not is_trading_day(quote, now):
             logger.info(f"[播报] {code} 今日休市，{session} 不发")
             continue
-        messages.append(build_broadcast_message(code, quote, session))
-    if not messages:
+        tradable.append((code, quote))
+    if not tradable:
         logger.info(f"[播报] {session} 没有可发的内容")
         return
+    total_amount = await _fetch_total_amount(fetched)
+    messages = [
+        build_broadcast_message(code, quote, session, total_amount)
+        for code, quote in tradable
+    ]
     await send_broadcast(messages, config.fund_broadcast_groups, config.fund_broadcast_users)
     logger.info(f"[播报] {session} 已发送 {len(messages)} 条")
 
