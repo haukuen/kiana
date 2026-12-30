@@ -888,7 +888,7 @@ async def test_heybox_video_post_sends_markdown_then_video(
         )
 
 
-async def test_heybox_video_over_duration_limit_is_rejected(
+async def test_heybox_long_video_is_sent(
     app: App, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import src.plugins.doubili as doubili_module
@@ -903,7 +903,8 @@ async def test_heybox_video_over_duration_limit_is_rejected(
             )
         ),
     )
-    download = AsyncMock()
+    video = BytesIO(b"\x00\x00\x00\x18ftypmp42")
+    download = AsyncMock(return_value=video)
     monkeypatch.setattr(doubili_module, "download_video", download)
 
     async with app.test_matcher(heybox_matcher) as ctx:
@@ -912,9 +913,16 @@ async def test_heybox_video_over_duration_limit_is_rejected(
 
         ctx.receive_event(bot, event)
         ctx.should_call_send(
-            event, "视频时长超过 5.0 分钟，无法发送", bot=bot, result=None, exception=None
+            event, MessageSegment.markdown("**t**"), bot=bot, result=None, exception=None
         )
-    assert download.await_count == 0
+        ctx.should_call_send(
+            event,
+            MessageSegment.file_video(video, file_name="video.mp4"),
+            bot=bot,
+            result=None,
+            exception=None,
+        )
+    assert download.await_count == 1
 
 
 async def test_heybox_captcha_is_reported_without_retry(

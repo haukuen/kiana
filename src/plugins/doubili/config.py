@@ -77,7 +77,6 @@ class Config(BaseModel):
         default=28 * 1024 * 1024,
         description="最大视频大小（字节），QQ 视频超过 30MB 会变成文件发送",
     )
-    MAX_VIDEO_DURATION: int = Field(default=300, description="最大视频时长（秒）")
 
     # HTTP 超时配置
     HTTP_TIMEOUT: float = Field(default=30.0, description="常规 HTTP 请求超时（秒）")

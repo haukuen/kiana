@@ -4,7 +4,7 @@ from httpx import AsyncClient
 from nonebot import get_plugin_config, logger
 
 from .config import Config
-from .exceptions import APIError, VideoDurationExceededError, VideoSizeExceededError
+from .exceptions import APIError, VideoSizeExceededError
 
 config = get_plugin_config(Config)
 
@@ -178,7 +178,6 @@ async def get_video_info(bvid: str | None = None, avid: int | None = None) -> di
 
     Raises:
         APIError: 参数缺失或 API 返回错误
-        VideoDurationExceededError: 视频时长超限
     """
     if not bvid and not avid:
         raise APIError("必须提供 bvid 或 avid 参数！")
@@ -197,10 +196,6 @@ async def get_video_info(bvid: str | None = None, avid: int | None = None) -> di
                 f"获取视频信息失败：{data.get('message', '未知错误')}",
                 code=data.get("code"),
             )
-
-        duration = data["data"]["duration"]
-        if duration > config.MAX_VIDEO_DURATION:
-            raise VideoDurationExceededError(duration, config.MAX_VIDEO_DURATION)
 
         return data["data"]
 

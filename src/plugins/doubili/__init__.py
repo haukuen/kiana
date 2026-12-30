@@ -22,7 +22,6 @@ from .exceptions import (
     APIError,
     DoubiliError,
     ParseError,
-    VideoDurationExceededError,
     VideoSizeExceededError,
 )
 
@@ -49,8 +48,6 @@ VIDEO_FILE_NAME = "video.mp4"
 def get_doubili_failure_message(platform: str, error: DoubiliError) -> str:
     if isinstance(error, VideoSizeExceededError):
         return f"视频大小超过 {error.max_size_mb:.1f}MB，无法发送"
-    if isinstance(error, VideoDurationExceededError):
-        return f"视频时长超过 {error.max_duration_sec / 60:.1f} 分钟，无法发送"
     if isinstance(error, ParseError):
         return f"{platform}内容解析失败，请稍后重试"
     if isinstance(error, APIError):
@@ -328,8 +325,6 @@ async def handle_douyin_message(event: QQMessageEvent):
     try:
         result = await douyin.get_video_info(content_type, video_id)
 
-        if result.video_url and result.duration_ms > config.MAX_VIDEO_DURATION * 1000:
-            raise VideoDurationExceededError(result.duration_ms // 1000, config.MAX_VIDEO_DURATION)
         # 解析时已尽量挑了不超限的码率档；这里仍超限说明最小一档也太大，下载前就拦掉
         if result.video_url and result.video_size > config.MAX_VIDEO_SIZE:
             raise VideoSizeExceededError(
@@ -607,8 +602,6 @@ def build_post_markdown(post: heybox.PostResult) -> str:
 
 async def _send_heybox_video_post(post: heybox.PostResult) -> None:
     """视频帖：标题 + 作者发一条 Markdown，视频另发一条"""
-    if post.video_duration > config.MAX_VIDEO_DURATION:
-        raise VideoDurationExceededError(post.video_duration, config.MAX_VIDEO_DURATION)
     await heybox_matcher.send(MessageSegment.markdown(build_post_markdown(post)))
     await _send_heybox_video(post.video_url)
 
